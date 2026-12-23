@@ -1,0 +1,9 @@
+[workspace]
+members = ["crates/rlvx"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "LGPL-2.1-only"
+repository = "https://github.com/Bruica/RLVx"

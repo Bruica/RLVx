@@ -1,0 +1,19 @@
+[package]
+name = "rlvx"
+description = "RLVx (RLV Extended): Firestorm RLVa command engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "rlvx"
+path = "src/lib.rs"
+
+[[example]]
+name = "feed"
+path = "examples/feed.rs"
+
+[[example]]
+name = "dump_catalog"
+path = "examples/dump_catalog.rs"

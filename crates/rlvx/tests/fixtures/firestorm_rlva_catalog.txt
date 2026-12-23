@@ -1,0 +1,191 @@
+acceptpermission addrem 
+accepttp addrem strict
+accepttprequest addrem strict
+addattach addrem 
+addoutfit addrem 
+allowidle addrem experimental
+alwaysrun addrem 
+attachthis addrem 
+attachallthis addrem 
+attachthis_except addrem 
+attachallthis_except addrem 
+buy addrem 
+chatwhisper addrem 
+chatnormal addrem 
+chatshout addrem 
+detach addrem 
+detachthis addrem 
+detachallthis addrem 
+detachthis_except addrem 
+detachallthis_except addrem 
+edit addrem 
+editattach addrem 
+editobj addrem 
+editworld addrem 
+viewtransparent addrem experimental
+viewwireframe addrem experimental
+emote addrem 
+fartouch addrem 
+fly addrem 
+interact addrem 
+jump addrem 
+notify addrem 
+pay addrem 
+permissive addrem 
+recvchat addrem strict
+recvchatfrom addrem strict
+recvemote addrem strict
+recvemotefrom addrem strict
+recvim addrem strict
+recvimfrom addrem strict
+redirchat addrem 
+rediremote addrem 
+remattach addrem 
+remoutfit addrem 
+rez addrem 
+sendchannel addrem strict
+sendchannel_except addrem strict,experimental
+sendchat addrem 
+sendim addrem strict
+sendimto addrem strict
+sendgesture addrem experimental
+setdebug addrem 
+setenv addrem 
+setgroup addrem 
+share addrem strict
+sharedunwear addrem 
+sharedwear addrem 
+showhovertext addrem 
+showhovertextall addrem 
+showhovertexthud addrem 
+showhovertextworld addrem 
+showinv addrem 
+showloc addrem 
+showminimap addrem 
+shownames addrem strict
+shownametags addrem strict
+shownearby addrem experimental
+showself addrem experimental
+showselfhead addrem experimental
+showworldmap addrem 
+sit addrem 
+sittp addrem 
+standtp addrem 
+startim addrem strict
+startimto addrem strict
+temprun addrem 
+touchall addrem 
+touchattach addrem 
+touchattachother addrem 
+touchattachself addrem 
+touchfar addrem synonym
+touchhud addrem 
+touchme addrem 
+touchthis addrem 
+touchworld addrem 
+tplm addrem 
+tploc addrem 
+tplocal addrem experimental
+tplure addrem strict
+tprequest addrem strict
+unsharedunwear addrem 
+unsharedwear addrem 
+unsit addrem 
+viewnote addrem 
+viewscript addrem 
+viewtexture addrem 
+setcam addrem 
+setcam_avdist addrem 
+setcam_avdistmin addrem experimental
+setcam_avdistmax addrem experimental
+setcam_origindistmin addrem experimental
+setcam_origindistmax addrem experimental
+setcam_eyeoffset addrem 
+setcam_eyeoffsetscale addrem 
+setcam_focusoffset addrem 
+setcam_fovmin addrem 
+setcam_fovmax addrem 
+setcam_mouselook addrem 
+setcam_textures addrem 
+setcam_unlock addrem 
+camavdist addrem synonym,deprecated
+camdistmin addrem synonym,deprecated
+camdistmax addrem synonym,deprecated
+camtextures addrem synonym,deprecated
+camzoommin addrem deprecated
+camzoommax addrem deprecated
+camunlock addrem synonym,deprecated
+setoverlay addrem 
+setoverlay_touch addrem 
+setoverlay_tween force 
+setsphere addrem 
+attach force 
+attachall force 
+attachover force 
+attachallover force 
+attachthis force 
+attachallthis force 
+attachthisover force 
+attachallthisover force 
+detach force 
+detachall force 
+detachthis force 
+detachallthis force 
+remattach force 
+remoutfit force 
+addoutfit force synonym
+addoutfitall force synonym
+addoutfitover force synonym
+addoutfitallover force synonym
+addoutfitthis force synonym
+addoutfitallthis force synonym
+addoutfitthisover force synonym
+addoutfitallthisover force synonym
+attachoverorreplace force synonym
+attachalloverorreplace force synonym
+attachthisoverorreplace force synonym
+attachallthisoverorreplace force synonym
+adjustheight force 
+detachme force 
+fly force 
+setcam_focus force experimental
+setcam_eyeoffset force 
+setcam_eyeoffsetscale force 
+setcam_focusoffset force 
+setcam_fov force experimental
+setcam_mode force experimental
+setgroup force 
+sit force 
+sitground force 
+tpto force 
+unsit force 
+findfolder reply 
+findfolders reply 
+getaddattachnames reply experimental
+getaddoutfitnames reply experimental
+getattach reply 
+getattachnames reply experimental
+getcam_avdist reply experimental
+getcam_avdistmin reply experimental
+getcam_avdistmax reply experimental
+getcam_fov reply experimental
+getcam_fovmin reply experimental
+getcam_fovmax reply experimental
+getcam_textures reply experimental
+getcommand reply 
+getgroup reply 
+getheightoffset reply 
+getinv reply 
+getinvworn reply 
+getoutfit reply 
+getoutfitnames reply experimental
+getpath reply 
+getpathnew reply 
+getremattachnames reply experimental
+getremoutfitnames reply experimental
+getsitid reply 
+getstatus reply 
+getstatusall reply 
+version reply 
+versionnew reply 
+versionnum reply 

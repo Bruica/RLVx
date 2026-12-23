@@ -1,0 +1,490 @@
+use rlvx::dictionary::firestorm_entries;
+use rlvx::types::ParamType;
+use rlvx::{CmdRet, Engine, FakeHost, Host};
+
+fn setup() -> (Engine, FakeHost) {
+    (Engine::new(true), FakeHost::fixture())
+}
+
+#[test]
+fn parser_and_intake_cases() {
+    let (mut engine, mut host) = setup();
+    assert_eq!(engine.process_one(&mut host, "object-a", "sit=n", true), CmdRet::Success);
+    assert!(!engine.can_sit());
+    assert_eq!(engine.process_one(&mut host, "object-a", "sit=y", true), CmdRet::Success);
+    assert!(engine.can_sit());
+    assert_eq!(engine.process_one(&mut host, "object-a", "SIT=N", true), CmdRet::Success);
+    assert_eq!(engine.process_one(&mut host, "object-a", "sit", true), CmdRet::FailedSyntax);
+    assert_eq!(engine.process_one(&mut host, "object-a", "=n", true), CmdRet::FailedSyntax);
+    assert_eq!(engine.process_one(&mut host, "object-a", "sit=", true), CmdRet::FailedSyntax);
+    assert!(engine.process_owner_say(&mut host, "object-a", "sit=n").is_empty());
+    let results = engine.process_owner_say(&mut host, "object-a", "@unsit=force,fly=n");
+    assert_eq!(results.len(), 2);
+}
+
+#[test]
+fn version_and_reply_channel_rules() {
+    let (mut engine, mut host) = setup();
+    engine.process_owner_say(&mut host, "object-a", "@version=1234");
+    assert_eq!(host.last_reply().unwrap(), "RestrainedLife viewer v3.4.3 (RLVa 2.4.2)");
+    engine.process_owner_say(&mut host, "object-a", "@versionnew=1234");
+    assert_eq!(host.last_reply().unwrap(), "RestrainedLove viewer v3.4.3 (RLVa 2.4.2)");
+    engine.process_owner_say(&mut host, "object-a", "@versionnum=1234");
+    assert_eq!(host.last_reply().unwrap(), "3040300");
+    engine.process_owner_say(&mut host, "object-a", "@versionnum:impl=1234");
+    assert_eq!(host.last_reply().unwrap(), "2040213");
+    engine.process_owner_say(&mut host, "object-a", "@version:foo=1234");
+    assert_eq!(host.last_reply().unwrap(), "RestrainedLife viewer v3.4.3 (RLVa 2.4.2)");
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "version=0", true),
+        CmdRet::FailedParam
+    );
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "version=-1234", true),
+        CmdRet::FailedParam
+    );
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "version=2147483647", true),
+        CmdRet::FailedParam
+    );
+    assert_eq!(
+        engine.process_one(&mut host, "console", "version=0", true),
+        CmdRet::Success
+    );
+}
+
+#[test]
+fn restriction_state_clear_and_status() {
+    let (mut engine, mut host) = setup();
+    engine.process_owner_say(&mut host, "object-a", "@sit=n");
+    engine.process_owner_say(&mut host, "object-a", "@getstatus=10");
+    assert_eq!(host.last_reply().unwrap(), "/sit");
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "sit=n", true),
+        CmdRet::FailedDuplicate
+    );
+    engine.process_owner_say(&mut host, "object-b", "@sit=n");
+    engine.process_owner_say(&mut host, "object-a", "@sit=y");
+    assert!(!engine.can_sit());
+    engine.process_owner_say(&mut host, "object-b", "@fly=n");
+    engine.process_owner_say(&mut host, "object-b", "@clear=sit");
+    assert!(engine.can_sit());
+    assert!(!engine.can_fly());
+    engine.process_owner_say(&mut host, "object-b", "@clear");
+    assert!(engine.can_sit());
+    assert!(engine.can_fly());
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "fly=y", true),
+        CmdRet::FailedUnset
+    );
+    engine.process_owner_say(&mut host, "object-a", "@setcam=n");
+    assert_eq!(
+        engine.process_one(&mut host, "object-b", "setcam=n", true),
+        CmdRet::FailedLock
+    );
+}
+
+#[test]
+fn query_replies_and_empty_failures() {
+    let (mut engine, mut host) = setup();
+    engine.process_owner_say(&mut host, "object-a", "@getattach:chest=1234");
+    assert_eq!(host.last_reply().unwrap(), "1");
+    engine.process_owner_say(&mut host, "object-a", "@getattach:nope=1234");
+    assert_eq!(host.last_reply().unwrap(), "");
+    engine.process_owner_say(&mut host, "object-a", "@getoutfit:shirt=1234");
+    assert_eq!(host.last_reply().unwrap(), "1");
+    engine.process_owner_say(&mut host, "object-a", "@getinv=1234");
+    assert!(host.last_reply().unwrap().contains("Outfit"));
+    assert!(!host.last_reply().unwrap().contains(".secret"));
+    engine.process_owner_say(&mut host, "object-a", "@getheightoffset=1234");
+    assert_eq!(host.last_reply().unwrap(), "0.00");
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "getheightoffset:1=1234", true),
+        CmdRet::FailedOption
+    );
+    engine.process_owner_say(&mut host, "object-a", "@getsitid=1234");
+    assert_eq!(
+        host.last_reply().unwrap(),
+        "00000000-0000-0000-0000-000000000000"
+    );
+    engine.process_owner_say(&mut host, "object-a", "@getgroup=1234");
+    assert_eq!(host.last_reply().unwrap(), "none");
+    engine.process_owner_say(&mut host, "object-a", "@findfolder:Cuffs=1234");
+    assert_eq!(host.last_reply().unwrap(), "Cuffs");
+    engine.process_owner_say(&mut host, "object-a", "@getcam_fov=1234");
+    assert_eq!(host.last_reply().unwrap(), "1.047");
+}
+
+#[test]
+fn nametag_and_restriction_queries() {
+    let (mut engine, mut host) = setup();
+    engine.process_owner_say(&mut host, "object-a", "@shownametags=n,@jump=n,@acceptpermission=n");
+    assert!(!engine.can_jump());
+    assert!(!engine.can_accept_permission());
+    assert!(engine.can_show_name_tag(host.agent_id(), host.agent_id(), 0.0));
+    assert!(!engine.can_show_name_tag(
+        "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+        host.agent_id(),
+        4.0
+    ));
+    engine.process_owner_say(
+        &mut host,
+        "object-a",
+        "@recvchat:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa=n",
+    );
+    engine.process_owner_say(&mut host, "object-a", "@recvchat_sec=n");
+    assert!(!engine.can_recv_chat("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"));
+    assert!(engine.can_recv_chat("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"));
+    engine.process_owner_say(&mut host, "object-a", "@recvchat_sec=y");
+    assert!(engine.can_recv_chat("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"));
+    engine.process_owner_say(&mut host, "object-a", "@chatnormal=n");
+    assert_eq!(engine.chat_volume(rlvx::types::ChatVolume::Normal), rlvx::types::ChatVolume::Whisper);
+    engine.process_owner_say(&mut host, "object-a", "@sendchannel:0=n");
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "sendchannel:0=n", true),
+        CmdRet::FailedOption
+    );
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "editobj=n", true),
+        CmdRet::FailedOption
+    );
+}
+
+#[test]
+fn force_inventory_camera_env_overlay() {
+    let (mut engine, mut host) = setup();
+    engine.process_owner_say(&mut host, "object-a", "@sit:dddddddd-dddd-dddd-dddd-dddddddddddd=force");
+    assert_eq!(host.sitting_on().as_deref(), Some("dddddddd-dddd-dddd-dddd-dddddddddddd"));
+    engine.process_owner_say(&mut host, "object-a", "@unsit=force");
+    assert!(host.sitting_on().is_none());
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "sit:not-a-uuid=force", true),
+        CmdRet::FailedOption
+    );
+    engine.process_owner_say(&mut host, "object-a", "@fly=force");
+    assert!(host.is_flying());
+    engine.process_owner_say(&mut host, "object-a", "@fly:false=force");
+    assert!(!host.is_flying());
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "fly:start=force", true),
+        CmdRet::FailedOption
+    );
+    engine.process_owner_say(&mut host, "object-a", "@attach:Outfit=force");
+    engine.process_owner_say(&mut host, "object-a", "@addoutfit:Outfit=force");
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "attach:Missing=force", true),
+        CmdRet::FailedOption
+    );
+    engine.process_owner_say(&mut host, "object-a", "@adjustheight:-5=force");
+    engine.process_owner_say(&mut host, "object-a", "@tpto:128/128/25=force");
+    engine.process_owner_say(&mut host, "object-a", "@setgroup:Test Group=force");
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "setgroup:Test Group=force", true),
+        CmdRet::FailedDisabled
+    );
+    engine.process_owner_say(&mut host, "object-a", "@setrot:1.57=force");
+    engine.process_owner_say(&mut host, "object-a", "@setcam_avdist:1.5=n");
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "setcam_avdist=n", true),
+        CmdRet::FailedOption
+    );
+    engine.process_owner_say(&mut host, "object-a", "@camavdist:1.5=n");
+    engine.process_owner_say(&mut host, "object-a", "@setoverlay=n,@setoverlay_alpha:0.8=force");
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "setoverlay_texture:not-a-uuid=force", true),
+        CmdRet::FailedOption
+    );
+    assert_eq!(
+        engine.process_one(&mut host, "object-b", "setsphere_mode:1=force", true),
+        CmdRet::FailedUnheldBehaviour
+    );
+    engine.process_owner_say(&mut host, "object-a", "@setsphere=n,@setsphere_mode:1=force");
+    engine.process_owner_say(&mut host, "object-a", "@setenv_daytime:0.5=force,@getenv_daytime=1234");
+    assert_eq!(host.last_reply().unwrap(), "0.5");
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "setenv_daytime:2=force", true),
+        CmdRet::FailedOption
+    );
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "setcam_avdist=n", true),
+        CmdRet::FailedOption
+    );
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "setcam_avdist:abc=n", true),
+        CmdRet::FailedOption
+    );
+    engine.process_owner_say(&mut host, "object-a", "@setcam_avdist:1.5=n");
+    engine.process_owner_say(&mut host, "object-b", "@setcam_avdist:3.0=n");
+    assert_eq!(engine.combined_modifier("setcam_avdist"), Some(3.0));
+    engine.process_owner_say(&mut host, "object-a", "@camavdist:1.5=n");
+    engine.process_owner_say(&mut host, "object-a", "@getstatus=1234");
+    assert!(host.last_reply().unwrap().contains("camavdist:1.5"));
+    engine.process_owner_say(&mut host, "object-a", "@getdebug_avatarsex=1234");
+    engine.process_owner_say(&mut host, "object-a", "@setdebug_avatarsex:1=force");
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "setdebug_aspectratio:1=force", true),
+        CmdRet::FailedDisabled
+    );
+    engine.process_owner_say(&mut host, "object-a", "@notify:2222=add,@detach=n");
+    assert!(host.notifies.iter().any(|(_, text)| text == "/detach=n"));
+}
+
+#[test]
+fn every_dictionary_entry_has_an_accepted_sample() {
+    let (mut engine, mut host) = setup();
+    for entry in firestorm_entries() {
+        engine.process_owner_say(&mut host, "object-a", "@clear");
+        if entry.name == "setoverlay_tween" {
+            engine.process_owner_say(&mut host, "object-a", "@setoverlay=n");
+        }
+        let sample = sample_for(entry.name, entry.param_type, entry.option);
+        let ret = engine.process_one(&mut host, "object-a", &sample, true);
+        assert!(
+            ret.is_success() || ret == CmdRet::FailedLock || ret == CmdRet::Success,
+            "{} sample {sample} -> {ret:?}",
+            entry.name
+        );
+        if entry.flags_strict() {
+            let sec = sample.replacen(entry.name, &format!("{}_sec", entry.name), 1);
+            let _ = engine.process_one(&mut host, "object-a", &sec, true);
+        }
+    }
+}
+
+trait StrictFlag {
+    fn flags_strict(&self) -> bool;
+}
+impl StrictFlag for rlvx::dictionary::DictEntry {
+    fn flags_strict(&self) -> bool {
+        self.flags.contains(rlvx::types::BhvrFlags::STRICT)
+    }
+}
+
+fn sample_for(name: &str, param_type: ParamType, option: rlvx::types::OptionKind) -> String {
+    match param_type {
+        ParamType::Reply => format!("{name}=1234"),
+        ParamType::Force => match name {
+            "fly" => "fly=force".into(),
+            "unsit" | "sitground" | "detachme" => format!("{name}=force"),
+            "sit" => "sit:dddddddd-dddd-dddd-dddd-dddddddddddd=force".into(),
+            "tpto" => "tpto:128/128/25=force".into(),
+            "adjustheight" => "adjustheight:-5=force".into(),
+            "setgroup" => "setgroup:none=force".into(),
+            "setcam_mode" => "setcam_mode:reset=force".into(),
+            "setcam_fov" => "setcam_fov:1.047=force".into(),
+            "setoverlay_tween" => "setoverlay_tween:0;;1=force".into(),
+            "setcam_eyeoffset" | "setcam_focusoffset" => format!("{name}:<0,0,0>=force"),
+            "setcam_eyeoffsetscale" => "setcam_eyeoffsetscale:1=force".into(),
+            "setcam_focus" => "setcam_focus:dddddddd-dddd-dddd-dddd-dddddddddddd=force".into(),
+            "detach" | "remattach" => format!("{name}:chest=force"),
+            "remoutfit" => "remoutfit:shirt=force".into(),
+            _ => format!("{name}:Outfit=force"),
+        },
+        _ => match option {
+            rlvx::types::OptionKind::None => format!("{name}=n"),
+            rlvx::types::OptionKind::Exception => {
+                if name.starts_with("sendchannel") {
+                    format!("{name}:5=n")
+                } else {
+                    format!("{name}:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa=n")
+                }
+            }
+            rlvx::types::OptionKind::Folder => format!("{name}:Cuffs=n"),
+            rlvx::types::OptionKind::Modifier => format!("{name}:1.5=n"),
+            rlvx::types::OptionKind::Channel | rlvx::types::OptionKind::Notify => {
+                format!("{name}:2222=n")
+            }
+            _ => format!("{name}=n"),
+        },
+    }
+}
+
+#[test]
+fn retained_blocked_and_im_queries() {
+    let (mut engine, mut host) = setup();
+    host.ready = false;
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "sit=n", true),
+        CmdRet::Retained
+    );
+    host.ready = true;
+    engine.process_retained(&mut host);
+    assert!(!engine.can_sit());
+    engine.block_object("object-b");
+    assert_eq!(
+        engine.process_one(&mut host, "object-b", "fly=n", true),
+        CmdRet::FailedBlocked
+    );
+    assert!(engine.process_im_query(&mut host, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "@version"));
+    assert!(host.ims.iter().any(|(_, text)| text.contains("RestrainedLove")));
+}
+
+#[test]
+fn plan_edge_cases() {
+    let (mut engine, mut host) = setup();
+    engine.process_owner_say(&mut host, "object-a", "@getcommand:shownametagsself=1234");
+    assert_eq!(host.last_reply().unwrap(), "");
+    host.has_shared_root = false;
+    engine.process_owner_say(&mut host, "object-a", "@getinv=1234");
+    assert_eq!(host.last_reply().unwrap(), "");
+    host.has_shared_root = true;
+    host.compat.insert("object-a".into());
+    engine.process_owner_say(&mut host, "object-a", "@version=1234");
+    assert!(host.last_reply().unwrap().contains("2.9.28"));
+    host.compat.clear();
+    engine.process_owner_say(&mut host, "object-b", "@unsit=n");
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "unsit=force", true),
+        CmdRet::FailedLock
+    );
+    engine.process_owner_say(&mut host, "object-b", "@fly=n");
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "fly=force", true),
+        CmdRet::FailedLock
+    );
+    engine.process_owner_say(&mut host, "object-a", "@setoverlay=n");
+    assert!(host.overlays.contains_key("object-a"));
+    engine.process_owner_say(&mut host, "object-a", "@setoverlay_alpha:0.8=force");
+    engine.process_owner_say(&mut host, "object-a", "@setoverlay_alpha=force");
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "tpto=force", true),
+        CmdRet::FailedOption
+    );
+    engine.process_owner_say(&mut host, "object-a", "@setgroup:Test Group=force");
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "setgroup:none=force", true),
+        CmdRet::FailedDisabled
+    );
+    engine.process_owner_say(&mut host, "object-a", "@clear");
+    for command in [
+        "clear",
+        "setrot:1.57=force",
+        "setoverlay=n",
+        "setoverlay_alpha:0.5=force",
+        "setoverlay_texture:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa=force",
+        "setoverlay_tint:<1,0,0>=force",
+        "setsphere=n",
+        "setsphere_mode:1=force",
+        "setsphere_origin:0=force",
+        "setsphere_color:<0,0,0>=force",
+        "setsphere_distmin:2=force",
+        "setsphere_distmax:8=force",
+        "setsphere_distextend:1=force",
+        "setsphere_param:<0,0,0,0>=force",
+        "setsphere_tween:1=force",
+        "setsphere_valuemin:0=force",
+        "setsphere_valuemax:1=force",
+        "setdebug_avatarsex:1=force",
+        "getdebug_avatarsex=1234",
+        "setenv_daytime:0.5=force",
+        "getenv_daytime=1234",
+        "setenv_cloud:0.2=force",
+        "getenv_sunmooncolor=1234",
+    ] {
+        let ret = engine.process_one(&mut host, "object-a", command, true);
+        assert!(ret.is_success(), "{command} -> {ret:?}");
+    }
+    for sec in [
+        "accepttp_sec=n",
+        "accepttprequest_sec=n",
+        "recvchat_sec=n",
+        "recvchatfrom_sec:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa=n",
+        "recvemote_sec=n",
+        "recvemotefrom_sec:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa=n",
+        "recvim_sec=n",
+        "recvimfrom_sec:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa=n",
+        "sendchannel_sec=n",
+        "sendchannel_except_sec:5=n",
+        "sendim_sec=n",
+        "sendimto_sec:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa=n",
+        "share_sec=n",
+        "shownames_sec=n",
+        "shownametags_sec=n",
+        "startim_sec=n",
+        "startimto_sec:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa=n",
+        "tplure_sec=n",
+        "tprequest_sec=n",
+    ] {
+        let ret = engine.process_one(&mut host, "object-a", sec, true);
+        assert!(ret.is_success() || ret == CmdRet::FailedDuplicate, "{sec} -> {ret:?}");
+        let unlock = sec.replacen("=n", "=y", 1);
+        let _ = engine.process_one(&mut host, "object-a", &unlock, true);
+    }
+}
+
+#[test]
+fn viewer_query_and_lock_surface() {
+    let (mut engine, mut host) = setup();
+    engine.process_owner_say(&mut host, "object-a", "@sit=n,@unsit=n,@showloc=n,@share=n");
+    assert!(!engine.can_sit_now(&host));
+    assert!(engine.can_stand(&host));
+    assert!(!engine.can_show_location());
+    assert!(!engine.can_give_inventory("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"));
+    engine.process_owner_say(
+        &mut host,
+        "object-a",
+        "@share:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb=n",
+    );
+    assert!(engine.can_give_inventory("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"));
+
+    engine.process_owner_say(&mut host, "object-a", "@clear");
+    engine.process_owner_say(&mut host, "object-a", "@recvchat=n");
+    engine.process_owner_say(
+        &mut host,
+        "object-b",
+        "@recvchat:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa=n",
+    );
+    assert!(engine.can_recv_chat("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"));
+    assert!(!engine.can_recv_chat("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"));
+    engine.process_owner_say(&mut host, "object-a", "@recvchat_sec=n");
+    assert!(!engine.can_recv_chat("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"));
+    engine.process_owner_say(
+        &mut host,
+        "object-a",
+        "@recvchat:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa=n",
+    );
+    assert!(engine.can_recv_chat("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"));
+    engine.process_owner_say(&mut host, "object-a", "@clear");
+    engine.process_owner_say(&mut host, "object-b", "@clear");
+    engine.process_owner_say(&mut host, "object-a", "@recvchat=n,@permissive=n");
+    engine.process_owner_say(
+        &mut host,
+        "object-b",
+        "@recvchat:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa=n",
+    );
+    assert!(!engine.can_recv_chat("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"));
+
+    engine.process_owner_say(&mut host, "object-a", "@clear");
+    engine.process_owner_say(&mut host, "object-b", "@clear");
+    engine.process_owner_say(&mut host, "object-a", "@addattach:chest=n,@remoutfit:shirt=n");
+    assert!(!engine.can_wear_item("Cuffs", None, Some("chest"), true));
+    assert!(!engine.can_unwear_item("Outfit", Some("shirt"), None, true, false));
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "remoutfit:shirt=force", true),
+        CmdRet::FailedLock
+    );
+    engine.process_owner_say(&mut host, "object-a", "@addattach:chest=y,@remoutfit:shirt=y");
+    assert!(engine.can_wear_item("Cuffs", None, Some("chest"), true));
+
+    engine.process_owner_say(&mut host, "object-a", "@recvim:10;20=n");
+    assert!(!engine.can_recv_im(&host, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"));
+    engine.process_owner_say(&mut host, "object-a", "@redirchat:2222=n");
+    assert_eq!(engine.redir_chat_channel(), Some(2222));
+    engine.process_owner_say(&mut host, "object-a", "@getattachnames=1234");
+    assert!(host.last_reply().unwrap().contains("chest"));
+
+    engine.process_owner_say(&mut host, "object-a", "@unsharedwear=n");
+    assert!(!engine.can_wear_item("Objects", None, None, false));
+    assert!(engine.can_wear_item("Cuffs", None, Some("chest"), true));
+    engine.process_owner_say(&mut host, "object-a", "@detach=n");
+    engine.on_attach(&host, "object-a");
+    assert!(!engine.can_detach_object("object-a", Some("chest")));
+
+    let mut settings = engine.settings().clone();
+    settings.enabled = false;
+    engine.set_settings(settings);
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "fly=n", true),
+        CmdRet::FailedDisabled
+    );
+}

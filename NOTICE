@@ -1,0 +1,21 @@
+RLVx (RLV Extended)
+Copyright (c) 2026 RLVx contributors
+
+This library ports RestrainedLove / RLVa command behavior from the Firestorm
+viewer and Kitty Barnett's RLVa implementation.
+
+Ported behavior and command semantics are derived from:
+- Kitty Barnett, RLVa, GNU Lesser General Public License version 2.1
+- Firestorm Viewer, RLVa sources under indra/newview/rlv*, LGPL 2.1
+- Linden Lab viewer sources used by those trees
+
+Original RLVa copyright notices from the Firestorm/Kitty sources:
+
+  Copyright (c) 2009-2020, Kitty Barnett
+  The source code in this file is provided to you under the terms of the
+  GNU Lesser General Public License, version 2.1
+
+This crate is licensed under the GNU Lesser General Public License, version 2.1
+only. See LICENSE.
+
+Aurora Viewer sources were not used. Aurora redistributed RLVa as GPL-3.

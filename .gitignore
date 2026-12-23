@@ -1,0 +1,4 @@
+/target
+**/*.rs.bk
+_extract_catalog.py
+_write_docs.py
