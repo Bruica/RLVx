@@ -43,7 +43,7 @@ impl Default for Settings {
             enable_shared_wear: true,
             enable_temp_attach: true,
             no_set_env: false,
-            forbid_give_to_rlv: false,
+            forbid_give_to_rlv: true,
             hide_locked_layers: false,
             hide_locked_attach: false,
             hide_locked_inventory: false,

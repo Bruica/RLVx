@@ -7,7 +7,7 @@
 //! Restriction engine: locks, exceptions, queries, and command dispatch.
 
 use crate::dictionary::{active_entries, getcommand_list, lookup, DictEntry};
-use crate::host::{debug_settings, env_settings, wearable_layers, Host, ObjectKind};
+use crate::host::{debug_settings, env_settings, wearable_layers, Host, ImQueryConsent, ObjectKind};
 use crate::locks::{FolderLock, LockMask, LockState};
 use crate::parse::{is_valid_reply_channel, parse_command, split_ownersay};
 use crate::settings::Settings;
@@ -46,6 +46,7 @@ pub struct Engine {
     objects: HashMap<String, ObjectState>,
     blocked: HashSet<String>,
     retained: Vec<(String, String)>,
+    pending_im: Vec<(String, String)>,
     notify: Vec<NotifyListen>,
     modifiers: HashMap<String, Vec<(String, f32)>>,
     im_limits: HashMap<String, Vec<(String, f32, Option<f32>)>>,
@@ -69,6 +70,7 @@ impl Engine {
             objects: HashMap::new(),
             blocked: HashSet::new(),
             retained: Vec::new(),
+            pending_im: Vec::new(),
             notify: Vec::new(),
             modifiers: HashMap::new(),
             im_limits: HashMap::new(),
@@ -140,16 +142,32 @@ impl Engine {
 
     pub fn process_retained<H: Host>(&mut self, host: &mut H) {
         let pending = std::mem::take(&mut self.retained);
-        for (object_id, command) in pending {
-            let _ = self.process_one(host, &object_id, &command, true);
+        let mut iter = pending.into_iter();
+        while let Some((object_id, command)) = iter.next() {
+            let ret = self.process_one(host, &object_id, &command, true);
+            if ret == CmdRet::SuccessDelayed {
+                for rest in iter {
+                    self.retained.push(rest);
+                }
+                break;
+            }
         }
     }
 
     pub fn process_owner_say<H: Host>(&mut self, host: &mut H, object_id: &str, message: &str) -> Vec<CmdRet> {
-        split_ownersay(message)
-            .into_iter()
-            .map(|command| self.process_one(host, object_id, &command, true))
-            .collect()
+        let mut results = Vec::new();
+        let mut commands = split_ownersay(message).into_iter();
+        while let Some(command) = commands.next() {
+            let ret = self.process_one(host, object_id, &command, true);
+            results.push(ret);
+            if ret == CmdRet::SuccessDelayed {
+                for rest in commands {
+                    self.retained.push((object_id.to_string(), rest));
+                }
+                break;
+            }
+        }
+        results
     }
 
     pub fn process_one<H: Host>(&mut self, host: &mut H, object_id: &str, command: &str, from_object: bool) -> CmdRet {
@@ -171,6 +189,9 @@ impl Engine {
             return CmdRet::FailedBlocked;
         }
         let ret = self.dispatch(host, object_id, &parsed);
+        if ret == CmdRet::SuccessDelayed {
+            self.retained.push((object_id.to_string(), command.to_string()));
+        }
         if from_object && matches!(parsed.param_type, ParamType::Add | ParamType::Remove | ParamType::Clear) {
             self.emit_notify(host, &parsed);
         }
@@ -198,18 +219,52 @@ impl Engine {
                 true
             }
             "@list" | "@except" => {
-                if !host.approve_im_query(sender, message) {
-                    host.send_im(sender, "RLVa: request denied");
-                    return true;
-                }
-                if message == "@list" {
-                    host.send_im(sender, &self.status_all("", "/"));
-                } else {
-                    host.send_im(sender, &self.exception_dump());
+                match host.approve_im_query(sender, message) {
+                    ImQueryConsent::Allow => self.send_im_query_reply(host, sender, message),
+                    ImQueryConsent::Deny => host.send_im(sender, "RLVa: request denied"),
+                    ImQueryConsent::Pending => {
+                        if !self
+                            .pending_im
+                            .iter()
+                            .any(|(id, cmd)| id == sender && cmd == message)
+                        {
+                            self.pending_im
+                                .push((sender.to_string(), message.to_string()));
+                        }
+                    }
                 }
                 true
             }
             _ => false,
+        }
+    }
+
+    pub fn pending_im_queries(&self) -> &[(String, String)] {
+        &self.pending_im
+    }
+
+    pub fn answer_im_query<H: Host>(&mut self, host: &mut H, sender: &str, command: &str, allow: bool) -> bool {
+        let Some(idx) = self
+            .pending_im
+            .iter()
+            .position(|(id, cmd)| id == sender && cmd == command)
+        else {
+            return false;
+        };
+        self.pending_im.remove(idx);
+        if allow {
+            self.send_im_query_reply(host, sender, command);
+        } else {
+            host.send_im(sender, "RLVa: request denied");
+        }
+        true
+    }
+
+    fn send_im_query_reply<H: Host>(&self, host: &mut H, sender: &str, command: &str) {
+        if command == "@list" {
+            host.send_im(sender, &self.status_all("", "/"));
+        } else {
+            host.send_im(sender, &self.exception_dump());
         }
     }
 
@@ -460,6 +515,14 @@ impl Engine {
         if entry.canonical == "setsphere" && host.sphere_count() >= 6 && !self.object_has(object_id, "setsphere") {
             return CmdRet::FailedLock;
         }
+        if entry.option == OptionKind::Folder {
+            if let Err(ret) = self.require_shared_folder(host, &cmd.option) {
+                return ret;
+            }
+        }
+        if Self::flushes_pending_wear(entry.canonical) {
+            host.flush_pending_wear();
+        }
         let refcounted = matches!(
             entry.canonical,
             "sendchannel" | "sendchannel_except" | "sendim" | "recvim" | "startim" | "notify"
@@ -527,6 +590,24 @@ impl Engine {
         cmd: &Command,
         entry: &DictEntry,
     ) -> CmdRet {
+        let held = self.objects.get(object_id).is_some_and(|obj| {
+            obj.commands.iter().any(|held| {
+                held.option == cmd.option
+                    && held.strict == cmd.strict
+                    && (held.behaviour == cmd.behaviour || held.canonical == entry.canonical)
+            })
+        });
+        if !held {
+            return CmdRet::FailedUnset;
+        }
+        if entry.option == OptionKind::Folder {
+            if let Err(ret) = self.require_shared_folder(host, &cmd.option) {
+                return ret;
+            }
+        }
+        if Self::flushes_pending_wear(entry.canonical) {
+            host.flush_pending_wear();
+        }
         let Some(obj) = self.objects.get_mut(object_id) else {
             return CmdRet::FailedUnset;
         };
@@ -767,17 +848,15 @@ impl Engine {
         if cmd.option.is_empty() {
             return CmdRet::FailedOption;
         }
+        if Self::object_context_pending(host, object_id, canonical) {
+            return CmdRet::SuccessDelayed;
+        }
         let replace = !canonical.contains("over") || canonical.contains("orreplace");
         let subtree = canonical.contains("all");
-        let mut path = cmd.option.clone();
-        if canonical.contains("this") {
-            if let Some(folder) = host.object_folder(object_id) {
-                path = format!("{folder}/{}", cmd.option);
-                if host.find_shared_path(&cmd.option, false).is_empty() {
-                    path = cmd.option.clone();
-                }
-            }
-        }
+        let path = match self.resolve_force_folder(host, object_id, cmd, canonical) {
+            Ok(path) => path,
+            Err(ret) => return ret,
+        };
         if !self.locks.folder_allows(&path, true, true) && !self.locks.folder_allows(&cmd.option, true, true) {
             return CmdRet::FailedLock;
         }
@@ -787,7 +866,9 @@ impl Engine {
         if !self.settings.enable_shared_wear && canonical.contains("this") {
             return CmdRet::FailedDisabled;
         }
-        if !self.force_wear_allowed(host, &path, subtree) && !self.force_wear_allowed(host, &cmd.option, subtree) {
+        if !self.force_wear_allowed(host, &path, subtree, replace)
+            && !self.force_wear_allowed(host, &cmd.option, subtree, replace)
+        {
             return CmdRet::FailedLock;
         }
         if !host.wear_folder(&path, replace, subtree) && !host.wear_folder(&cmd.option, replace, subtree) {
@@ -796,12 +877,12 @@ impl Engine {
         CmdRet::Success
     }
 
-    fn force_wear_allowed<H: Host>(&self, host: &H, path: &str, subtree: bool) -> bool {
+    fn force_wear_allowed<H: Host>(&self, host: &H, path: &str, subtree: bool, replace: bool) -> bool {
         let Some(root) = host.shared_root() else {
-            return true;
+            return false;
         };
         let Some(folder) = find_folder_clone(&root, path) else {
-            return true;
+            return false;
         };
         let mut items = folder.items.clone();
         if subtree {
@@ -816,12 +897,22 @@ impl Engine {
             }
         }
         items.iter().all(|item| {
-            self.can_wear_item(
-                &item.folder,
-                item.layer.as_deref(),
-                item.point.as_deref(),
-                item.shared,
-            )
+            if replace {
+                self.can_replace_item(
+                    host,
+                    &item.folder,
+                    item.layer.as_deref(),
+                    item.point.as_deref(),
+                    item.shared,
+                )
+            } else {
+                self.can_wear_item(
+                    &item.folder,
+                    item.layer.as_deref(),
+                    item.point.as_deref(),
+                    item.shared,
+                )
+            }
         })
     }
 
@@ -832,18 +923,70 @@ impl Engine {
         if cmd.option.is_empty() {
             return CmdRet::FailedOption;
         }
+        if Self::object_context_pending(host, object_id, canonical) {
+            return CmdRet::SuccessDelayed;
+        }
         if host.attachment_points().iter().any(|p| p == &cmd.option) {
             if !self.locks.can_detach_point(&cmd.option) {
                 return CmdRet::FailedLock;
             }
             host.detach_point(&cmd.option);
         } else {
-            if !self.locks.folder_allows(&cmd.option, false, true) {
+            let path = match self.resolve_force_folder(host, object_id, cmd, canonical) {
+                Ok(path) => path,
+                Err(ret) => return ret,
+            };
+            if !self.locks.folder_allows(&path, false, true) && !self.locks.folder_allows(&cmd.option, false, true) {
                 return CmdRet::FailedLock;
             }
-            host.detach_folder(&cmd.option, canonical.contains("all"));
+            if !host.detach_folder(&path, canonical.contains("all"))
+                && !host.detach_folder(&cmd.option, canonical.contains("all"))
+            {
+                return CmdRet::FailedOption;
+            }
         }
         CmdRet::Success
+    }
+
+    fn object_context_pending<H: Host>(host: &H, object_id: &str, canonical: &str) -> bool {
+        canonical.contains("this") && host.object_folder(object_id).is_none() && !host.inventory_ready()
+    }
+
+    fn resolve_force_folder<H: Host>(
+        &self,
+        host: &H,
+        object_id: &str,
+        cmd: &Command,
+        canonical: &str,
+    ) -> Result<String, CmdRet> {
+        let mut path = cmd.option.clone();
+        if canonical.contains("this") {
+            if let Some(folder) = host.object_folder(object_id) {
+                path = format!("{folder}/{}", cmd.option);
+                if self.require_shared_folder(host, &path).is_err() {
+                    path = cmd.option.clone();
+                }
+            }
+        }
+        self.require_shared_folder(host, &path)?;
+        Ok(path)
+    }
+
+    fn require_shared_folder<H: Host>(&self, host: &H, path: &str) -> Result<(), CmdRet> {
+        let Some(root) = host.shared_root() else {
+            return Err(CmdRet::FailedNoSharedRoot);
+        };
+        if path.is_empty() || find_folder_clone(&root, path).is_none() {
+            return Err(CmdRet::FailedOption);
+        }
+        Ok(())
+    }
+
+    fn flushes_pending_wear(canonical: &str) -> bool {
+        matches!(
+            canonical,
+            "addattach" | "remattach" | "detach" | "addoutfit" | "remoutfit"
+        )
     }
 
     fn adjust_height<H: Host>(&self, host: &mut H, cmd: &Command) -> CmdRet {
@@ -1887,6 +2030,10 @@ impl Engine {
     }
 
     pub fn can_touch<H: Host>(&self, host: &H, object_id: &str) -> bool {
+        self.can_touch_at(host, object_id, [0.0, 0.0, 0.0])
+    }
+
+    pub fn can_touch_at<H: Host>(&self, host: &H, object_id: &str, offset: [f32; 3]) -> bool {
         let root = host.object_root(object_id);
         let kind = host.object_kind(&root);
         if kind != ObjectKind::Hud && self.has("touchall") {
@@ -1899,7 +2046,7 @@ impl Engine {
             ObjectKind::Hud => !self.has("touchhud") || self.is_exception("touchhud", &root),
             ObjectKind::World | ObjectKind::Avatar => {
                 (!self.has("touchworld") || self.is_exception("touchworld", &root))
-                    && self.far_touch_allows(host, object_id)
+                    && self.far_touch_allows_at(host, object_id, offset, true)
             }
             ObjectKind::OtherAttach => {
                 let wearer = host.object_owner(&root).unwrap_or_default();
@@ -1907,12 +2054,12 @@ impl Engine {
                     || self.is_exception("touchattach", &root)
                     || self.is_exception("touchattach", &wearer))
                     && !(self.has("touchattachother") && self.is_exception("touchattachother", &wearer))
-                    && self.far_touch_allows(host, object_id)
+                    && self.far_touch_allows_at(host, object_id, offset, true)
             }
             ObjectKind::OwnAttach => {
                 (!self.has("touchattach") || self.is_exception("touchattach", &root))
                     && (!self.has("touchattachself") || self.is_exception("touchattach", &root))
-                    && self.far_touch_allows(host, object_id)
+                    && self.far_touch_allows_at(host, object_id, offset, true)
             }
         };
         if !allowed && self.has("touchme") && self.object_root_has(host, &root, "touchme") {
@@ -1921,12 +2068,29 @@ impl Engine {
         allowed
     }
 
-    fn far_touch_allows<H: Host>(&self, host: &H, object_id: &str) -> bool {
+    pub fn touch_this_ignores_click<H: Host>(&self, host: &H, object_id: &str) -> bool {
+        if !self.settings.touch_this_ignore_clicks || !self.has("touchthis") {
+            return false;
+        }
+        let root = host.object_root(object_id);
+        if host.object_kind(&root) == ObjectKind::Avatar {
+            return false;
+        }
+        self.is_exception("touchthis", &root)
+            && !(self.has("touchme") && self.object_root_has(host, &root, "touchme"))
+    }
+
+    fn far_touch_allows_at<H: Host>(&self, host: &H, object_id: &str, offset: [f32; 3], inclusive: bool) -> bool {
         if !self.has("fartouch") {
             return true;
         }
         let limit = self.modifier_min("fartouch", 1.5);
-        host.distance_to_object(object_id) <= limit
+        let distance = host.distance_to_object_at(object_id, offset);
+        if inclusive {
+            distance <= limit
+        } else {
+            distance < limit
+        }
     }
 
     fn object_root_has<H: Host>(&self, host: &H, root: &str, behaviour: &str) -> bool {
@@ -1954,8 +2118,12 @@ impl Engine {
     }
 
     pub fn can_interact<H: Host>(&self, host: &H, object_id: &str) -> bool {
+        self.can_interact_at(host, object_id, [0.0, 0.0, 0.0])
+    }
+
+    pub fn can_interact_at<H: Host>(&self, host: &H, object_id: &str, offset: [f32; 3]) -> bool {
         let hud = host.object_kind(object_id) == ObjectKind::Hud;
-        (hud || !self.has("interact")) && (hud || self.far_touch_allows(host, object_id))
+        (hud || !self.has("interact")) && (hud || self.far_touch_allows_at(host, object_id, offset, true))
     }
 
     pub fn can_show_hover_text<H: Host>(&self, host: &H, object_id: &str) -> bool {
@@ -1997,6 +2165,10 @@ impl Engine {
     }
 
     pub fn can_sit_object<H: Host>(&self, host: &H, object_id: Option<&str>) -> bool {
+        self.can_sit_object_at(host, object_id, [0.0, 0.0, 0.0])
+    }
+
+    pub fn can_sit_object_at<H: Host>(&self, host: &H, object_id: Option<&str>, offset: [f32; 3]) -> bool {
         if self.has("sit") {
             return false;
         }
@@ -2004,10 +2176,11 @@ impl Engine {
             return false;
         }
         if let Some(object_id) = object_id {
-            if self.has("sittp") && host.distance_to_object(object_id) >= self.modifier_min("sittp", 1.5) {
+            let distance = host.distance_to_object_at(object_id, offset);
+            if self.has("sittp") && distance >= self.modifier_min("sittp", 1.5) {
                 return false;
             }
-            if self.has("fartouch") && host.distance_to_object(object_id) >= self.modifier_min("fartouch", 1.5) {
+            if self.has("fartouch") && distance >= self.modifier_min("fartouch", 1.5) {
                 return false;
             }
         }
@@ -2097,6 +2270,14 @@ impl Engine {
 
     pub fn can_give_inventory(&self, avatar_id: &str) -> bool {
         !self.has("share") || self.is_exception("share", avatar_id)
+    }
+
+    pub fn can_accept_shared_offer<H: Host>(&self, host: &H) -> bool {
+        !self.settings.forbid_give_to_rlv && host.shared_root().is_some()
+    }
+
+    pub fn hide_locked_inventory(&self) -> bool {
+        self.settings.hide_locked_inventory
     }
 
     pub fn can_pay_object(&self) -> bool {
@@ -2217,6 +2398,41 @@ impl Engine {
             return false;
         }
         self.locks.folder_allows(folder, true, shared)
+    }
+
+    pub fn can_replace_item<H: Host>(
+        &self,
+        host: &H,
+        folder: &str,
+        layer: Option<&str>,
+        point: Option<&str>,
+        shared: bool,
+    ) -> bool {
+        if !self.can_wear_item(folder, layer, point, shared) {
+            return false;
+        }
+        if self.settings.wear_replace_unlocked {
+            return true;
+        }
+        if let Some(point) = point {
+            for worn in host.worn_on_point(point) {
+                if !self.can_unwear_item(
+                    &worn.folder,
+                    worn.layer.as_deref(),
+                    worn.point.as_deref(),
+                    worn.shared,
+                    worn.nostrip,
+                ) {
+                    return false;
+                }
+            }
+        }
+        if let Some(layer) = layer {
+            if host.worn_layer(layer) && !self.locks.can_remove_layer(layer) {
+                return false;
+            }
+        }
+        true
     }
 
     pub fn can_unwear_item(&self, folder: &str, layer: Option<&str>, point: Option<&str>, shared: bool, nostrip: bool) -> bool {

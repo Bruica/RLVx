@@ -26,7 +26,7 @@ pub mod types;
 
 pub use engine::Engine;
 pub use fake::FakeHost;
-pub use host::{Host, ObjectKind, WornItem};
+pub use host::{Host, ImQueryConsent, ObjectKind, WornItem};
 pub use settings::Settings;
 pub use types::{CmdRet, Command, ParamType};
 

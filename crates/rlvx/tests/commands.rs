@@ -6,7 +6,7 @@
 // This file was rewritten in Rust for RLVx in 2026.
 use rlvx::dictionary::firestorm_entries;
 use rlvx::types::ParamType;
-use rlvx::{CmdRet, Engine, FakeHost, Host};
+use rlvx::{CmdRet, Engine, FakeHost, Host, ImQueryConsent};
 
 fn setup() -> (Engine, FakeHost) {
     (Engine::new(true), FakeHost::fixture())
@@ -493,4 +493,138 @@ fn viewer_query_and_lock_surface() {
         engine.process_one(&mut host, "object-a", "fly=n", true),
         CmdRet::FailedDisabled
     );
+}
+
+#[test]
+fn missing_shared_folder_is_rejected() {
+    let (mut engine, mut host) = setup();
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "attachthis:Missing=n", true),
+        CmdRet::FailedOption
+    );
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "detachthis:Missing=n", true),
+        CmdRet::FailedOption
+    );
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "attach:Missing=force", true),
+        CmdRet::FailedOption
+    );
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "detach:Missing=force", true),
+        CmdRet::FailedOption
+    );
+    host.has_shared_root = false;
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "attachthis:Cuffs=n", true),
+        CmdRet::FailedNoSharedRoot
+    );
+}
+
+#[test]
+fn unused_settings_change_query_results() {
+    let (mut engine, mut host) = setup();
+    assert!(!engine.can_accept_shared_offer(&host));
+    let mut settings = engine.settings().clone();
+    settings.forbid_give_to_rlv = false;
+    engine.set_settings(settings);
+    assert!(engine.can_accept_shared_offer(&host));
+
+    assert!(!engine.hide_locked_inventory());
+    let mut settings = engine.settings().clone();
+    settings.hide_locked_inventory = true;
+    engine.set_settings(settings);
+    assert!(engine.hide_locked_inventory());
+
+    assert!(engine.can_replace_item(&host, "Outfit", Some("shirt"), None, true));
+    let mut settings = engine.settings().clone();
+    settings.wear_replace_unlocked = false;
+    engine.set_settings(settings);
+    engine.process_owner_say(&mut host, "object-a", "@remoutfit:shirt=n");
+    assert!(!engine.can_replace_item(&host, "Outfit", Some("shirt"), None, true));
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "attach:Outfit=force", true),
+        CmdRet::FailedLock
+    );
+
+    engine.process_owner_say(
+        &mut host,
+        "object-a",
+        "@touchthis:dddddddd-dddd-dddd-dddd-dddddddddddd=n",
+    );
+    assert!(!engine.touch_this_ignores_click(&host, "dddddddd-dddd-dddd-dddd-dddddddddddd"));
+    let mut settings = engine.settings().clone();
+    settings.touch_this_ignore_clicks = true;
+    engine.set_settings(settings);
+    assert!(engine.touch_this_ignores_click(&host, "dddddddd-dddd-dddd-dddd-dddddddddddd"));
+    assert!(!engine.can_touch(&host, "dddddddd-dddd-dddd-dddd-dddddddddddd"));
+}
+
+#[test]
+fn im_list_can_wait_for_consent() {
+    let (mut engine, mut host) = setup();
+    host.im_consent = ImQueryConsent::Pending;
+    assert!(engine.process_im_query(&mut host, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "@list"));
+    assert!(host.ims.is_empty());
+    assert_eq!(
+        engine.pending_im_queries(),
+        &[(
+            "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb".into(),
+            "@list".into()
+        )]
+    );
+    assert!(engine.answer_im_query(
+        &mut host,
+        "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+        "@list",
+        true
+    ));
+    assert!(host.ims.iter().any(|(_, text)| !text.contains("denied")));
+    host.ims.clear();
+    host.im_consent = ImQueryConsent::Pending;
+    assert!(engine.process_im_query(&mut host, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "@except"));
+    assert!(engine.answer_im_query(
+        &mut host,
+        "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+        "@except",
+        false
+    ));
+    assert_eq!(host.ims.last().unwrap().1, "RLVa: request denied");
+}
+
+#[test]
+fn force_wear_flushes_before_lock_and_can_delay() {
+    let (mut engine, mut host) = setup();
+    host.queue_wear = true;
+    engine.process_owner_say(&mut host, "object-a", "@attach:Cuffs=force");
+    assert!(!host.pending_wear.is_empty());
+    engine.process_owner_say(&mut host, "object-a", "@addattach:chest=n");
+    assert!(host.pending_wear.is_empty());
+    assert!(host.actions.iter().any(|action| action.starts_with("wear:cuffs")));
+
+    let (mut engine, mut host) = setup();
+    host.inventory_ready = false;
+    host.object_folders.remove("object-a");
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "attachthis:Outfit=force", true),
+        CmdRet::SuccessDelayed
+    );
+    host.inventory_ready = true;
+    host.object_folders
+        .insert("object-a".into(), "Cuffs".into());
+    engine.process_retained(&mut host);
+    assert!(host.actions.iter().any(|action| action.starts_with("wear:")));
+}
+
+#[test]
+fn touch_and_sit_use_click_offset() {
+    let (mut engine, mut host) = setup();
+    engine.process_owner_say(&mut host, "object-a", "@fartouch=n");
+    assert!(engine.can_touch(&host, "object-b"));
+    assert!(!engine.can_touch_at(&host, "object-b", [1.0, 0.0, 0.0]));
+    assert!(engine.can_interact(&host, "object-b"));
+    assert!(!engine.can_interact_at(&host, "object-b", [1.0, 0.0, 0.0]));
+    engine.process_owner_say(&mut host, "object-a", "@sittp=n");
+    assert!(engine.can_sit_object(&host, Some("object-b")));
+    assert!(!engine.can_sit_object_at(&host, Some("object-b"), [1.0, 0.0, 0.0]));
 }

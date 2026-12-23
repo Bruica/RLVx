@@ -18,10 +18,12 @@ The full writeup is in docs/viewer.md. Short version:
 
 The rules a viewer would otherwise have to reinvent are in the engine now. That includes Firestorm strict and permissive exceptions, _sec versus ordinary restrictions, #RLV and unshared folder locks, attachment and wearable locks, IM distance and open session checks, touch, edit, sit, and teleport queries, IM @list and @except consent, and the RLVa settings that change command results.
 
+Folder locks and folder force commands fail when the shared folder is missing. @list and @except can wait for consent instead of denying on the first call. Force wear flushes before attachment and wearable lock changes, and object-context wear can come back delayed until inventory is ready. Touch and sit queries can take a click offset. Wear replace, touchthis click ignore, give-to-#RLV, and hide locked inventory now change the answers a viewer asks for.
+
 ## Tests
 
-cargo test is green. 16 tests.
+cargo test is green. 21 tests.
 
 ## Still left
 
-The viewer still has to do viewer work. Aurora can depend on the crate as is. Firestorm would need a C ABI if it is going to call this library. After a viewer is wired, we still need a live side by side check against Firestorm.
+The viewer still has to do viewer work. Aurora can depend on the crate once it implements Host, including pending IM consent, click offset, and queued wear flush. Firestorm would need a C ABI if it is going to call this library. After a viewer is wired, we still need a live side by side check against Firestorm.

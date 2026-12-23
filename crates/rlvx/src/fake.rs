@@ -6,7 +6,7 @@
 // This file was rewritten in Rust for RLVx in 2026.
 //! In-memory host used by tests and the example binary.
 
-use crate::host::{wearable_layers, Folder, Host, ObjectKind, WornItem};
+use crate::host::{wearable_layers, Folder, Host, ImQueryConsent, ObjectKind, WornItem};
 use crate::types::ChatVolume;
 use std::collections::{HashMap, HashSet};
 
@@ -40,6 +40,10 @@ pub struct FakeHost {
     pub enable_im_query: bool,
     pub console_id: String,
     pub has_shared_root: bool,
+    pub inventory_ready: bool,
+    pub queue_wear: bool,
+    pub pending_wear: Vec<(String, bool, bool)>,
+    pub im_consent: ImQueryConsent,
 }
 
 impl FakeHost {
@@ -139,6 +143,10 @@ impl FakeHost {
             enable_im_query: true,
             console_id: "console".into(),
             has_shared_root: true,
+            inventory_ready: true,
+            queue_wear: false,
+            pending_wear: Vec::new(),
+            im_consent: ImQueryConsent::Allow,
         }
     }
 
@@ -178,8 +186,8 @@ impl Host for FakeHost {
     fn enable_im_query(&self) -> bool {
         self.enable_im_query
     }
-    fn approve_im_query(&mut self, _sender: &str, _command: &str) -> bool {
-        true
+    fn approve_im_query(&mut self, _sender: &str, _command: &str) -> ImQueryConsent {
+        self.im_consent
     }
     fn object_root(&self, object_id: &str) -> String {
         object_id.to_string()
@@ -200,6 +208,22 @@ impl Host for FakeHost {
     }
     fn distance_to_object(&self, _object_id: &str) -> f32 {
         1.0
+    }
+    fn distance_to_object_at(&self, object_id: &str, offset: [f32; 3]) -> f32 {
+        let extra = (offset[0] * offset[0] + offset[1] * offset[1] + offset[2] * offset[2]).sqrt();
+        self.distance_to_object(object_id) + extra
+    }
+    fn inventory_ready(&self) -> bool {
+        self.inventory_ready
+    }
+    fn flush_pending_wear(&mut self) {
+        let pending = std::mem::take(&mut self.pending_wear);
+        let queued = self.queue_wear;
+        self.queue_wear = false;
+        for (path, replace, subtree) in pending {
+            let _ = self.wear_folder(&path, replace, subtree);
+        }
+        self.queue_wear = queued;
     }
     fn now_secs(&self) -> f64 {
         self.now
@@ -297,6 +321,16 @@ impl Host for FakeHost {
         }
     }
     fn wear_folder(&mut self, path: &str, replace: bool, subtree: bool) -> bool {
+        if self.queue_wear {
+            if find_folder(&self.inventory, path).is_none() {
+                return false;
+            }
+            self.pending_wear
+                .push((path.to_string(), replace, subtree));
+            self.actions
+                .push(format!("wear-queued:{path}:{replace}:{subtree}"));
+            return true;
+        }
         let Some(folder) = find_folder(&self.inventory, path) else {
             return false;
         };

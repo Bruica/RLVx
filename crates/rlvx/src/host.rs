@@ -20,6 +20,14 @@ pub enum ObjectKind {
     Avatar,
 }
 
+/// Answer to an IM `@list` or `@except` request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImQueryConsent {
+    Allow,
+    Deny,
+    Pending,
+}
+
 #[derive(Clone, Debug)]
 pub struct WornItem {
     pub id: String,
@@ -46,8 +54,8 @@ pub trait Host {
     fn is_compatibility_object(&self, object_id: &str) -> bool;
     fn enable_im_query(&self) -> bool;
     fn now_secs(&self) -> f64;
-    fn approve_im_query(&mut self, _sender: &str, _command: &str) -> bool {
-        false
+    fn approve_im_query(&mut self, _sender: &str, _command: &str) -> ImQueryConsent {
+        ImQueryConsent::Deny
     }
 
     fn send_reply(&mut self, channel: i32, text: &str);
@@ -135,6 +143,16 @@ pub trait Host {
     fn distance_to_object(&self, _object_id: &str) -> f32 {
         0.0
     }
+    /// Distance from the agent to the clicked point. `offset` is object-local, matching Firestorm pick offset.
+    fn distance_to_object_at(&self, object_id: &str, _offset: [f32; 3]) -> f32 {
+        self.distance_to_object(object_id)
+    }
+    /// True when shared inventory and worn attachments are ready for object-context wear.
+    fn inventory_ready(&self) -> bool {
+        true
+    }
+    /// Apply queued force-wear and force-detach work. Firestorm does this before lock changes.
+    fn flush_pending_wear(&mut self) {}
     fn distance_to_avatar(&self, avatar_id: &str) -> Option<f32> {
         self.nearby_avatars()
             .into_iter()
