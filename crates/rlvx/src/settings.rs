@@ -32,6 +32,11 @@ pub struct Settings {
     pub wear_add_prefix: String,
     pub wear_replace_prefix: String,
     pub compatibility: Vec<CompatRule>,
+    pub can_ooc: bool,
+    pub show_ellipsis: bool,
+    /// 0 never, 1 PG, 2 Mature, 3 Adult. Matches Firestorm `RLVaExperienceMaturityThreshold`.
+    pub experience_maturity_threshold: u8,
+    pub blocked_experiences: Vec<String>,
 }
 
 impl Default for Settings {
@@ -53,6 +58,10 @@ impl Default for Settings {
             wear_add_prefix: "+".into(),
             wear_replace_prefix: String::new(),
             compatibility: Vec::new(),
+            can_ooc: true,
+            show_ellipsis: true,
+            experience_maturity_threshold: 2,
+            blocked_experiences: Vec::new(),
         }
     }
 }

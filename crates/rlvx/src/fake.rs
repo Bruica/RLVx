@@ -19,6 +19,7 @@ pub struct FakeHost {
     pub ims: Vec<(String, String)>,
     pub actions: Vec<String>,
     pub sitting_on: Option<String>,
+    pub sitting_ground: bool,
     pub flying: bool,
     pub hover_m: f32,
     pub pelvis_to_foot: f32,
@@ -44,6 +45,9 @@ pub struct FakeHost {
     pub queue_wear: bool,
     pub pending_wear: Vec<(String, bool, bool)>,
     pub im_consent: ImQueryConsent,
+    pub temp_attachments: HashSet<String>,
+    pub object_names: HashMap<String, String>,
+    pub seat_roots: HashMap<String, String>,
 }
 
 impl FakeHost {
@@ -56,6 +60,7 @@ impl FakeHost {
             layer: Some("shirt".into()),
             nostrip: false,
             shared: true,
+            object_id: None,
         };
         let cuff = WornItem {
             id: "22222222-2222-2222-2222-222222222222".into(),
@@ -65,6 +70,7 @@ impl FakeHost {
             layer: None,
             nostrip: true,
             shared: true,
+            object_id: Some("object-a".into()),
         };
         let inventory = Folder {
             name: "#RLV".into(),
@@ -115,6 +121,7 @@ impl FakeHost {
             ims: Vec::new(),
             actions: Vec::new(),
             sitting_on: None,
+            sitting_ground: false,
             flying: false,
             hover_m: 0.0,
             pelvis_to_foot: 1.0,
@@ -147,6 +154,12 @@ impl FakeHost {
             queue_wear: false,
             pending_wear: Vec::new(),
             im_consent: ImQueryConsent::Allow,
+            temp_attachments: HashSet::new(),
+            object_names: HashMap::from([
+                ("object-a".into(), "Cuff Object".into()),
+                ("object-b".into(), "World Object".into()),
+            ]),
+            seat_roots: HashMap::new(),
         }
     }
 
@@ -190,7 +203,22 @@ impl Host for FakeHost {
         self.im_consent
     }
     fn object_root(&self, object_id: &str) -> String {
-        object_id.to_string()
+        self.seat_roots
+            .get(object_id)
+            .cloned()
+            .unwrap_or_else(|| object_id.to_string())
+    }
+    fn is_temp_attachment(&self, object_id: &str) -> bool {
+        self.temp_attachments.contains(object_id)
+    }
+    fn object_name(&self, object_id: &str) -> String {
+        self.object_names
+            .get(object_id)
+            .cloned()
+            .unwrap_or_else(|| object_id.to_string())
+    }
+    fn lookup_name(&self, id: &str) -> Option<String> {
+        self.object_names.get(id).cloned()
     }
     fn object_attach_point(&self, object_id: &str) -> Option<String> {
         if object_id == "object-a" {
@@ -242,18 +270,24 @@ impl Host for FakeHost {
     }
     fn sit(&mut self, target: &str) {
         self.sitting_on = Some(target.to_string());
+        self.sitting_ground = false;
         self.actions.push(format!("sit:{target}"));
     }
     fn sit_ground(&mut self) {
-        self.sitting_on = Some("ground".into());
+        self.sitting_on = None;
+        self.sitting_ground = true;
         self.actions.push("sitground".into());
     }
     fn unsit(&mut self) {
         self.sitting_on = None;
+        self.sitting_ground = false;
         self.actions.push("unsit".into());
     }
     fn sitting_on(&self) -> Option<String> {
         self.sitting_on.clone()
+    }
+    fn is_sitting(&self) -> bool {
+        self.sitting_on.is_some() || self.sitting_ground
     }
     fn set_flying(&mut self, flying: bool) {
         self.flying = flying;
@@ -376,6 +410,8 @@ impl Host for FakeHost {
         true
     }
     fn detach_object(&mut self, object_id: &str) -> bool {
+        self.worn
+            .retain(|item| item.object_id.as_deref() != Some(object_id));
         self.actions.push(format!("detachme:{object_id}"));
         true
     }

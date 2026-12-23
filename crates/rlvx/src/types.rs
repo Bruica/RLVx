@@ -121,6 +121,14 @@ pub const RLVA_VERSION: (i32, i32, i32) = (2, 4, 2);
 pub const RLVA_IMPL_ID: i32 = 13;
 pub const MAX_REPLY_BYTES: usize = 1023;
 pub const NULL_UUID: &str = "00000000-0000-0000-0000-000000000000";
+pub const IM_LIST_DENY: &str =
+    "*** The other party respectfully requests you mind your own business (bunnies made me do it!)";
+pub const IM_LIST_SUFFIX: &str = "(Use @except to see the list of active exceptions)";
+pub const IM_STOP_NOSESSION: &str = "*** The other party is not under a @startim restriction";
+pub const IM_STOP_ENDSESSION: &str = "*** Session has been ended for the other party";
+pub const SIM_ACCESS_PG: u8 = 13;
+pub const SIM_ACCESS_MATURE: u8 = 21;
+pub const SIM_ACCESS_ADULT: u8 = 42;
 
 pub fn version_num(compat: bool) -> String {
     let (maj, min, patch) = if compat { RLV_VERSION_COMPAT } else { RLV_VERSION };
@@ -154,6 +162,43 @@ pub fn is_uuid(value: &str) -> bool {
         }
     }
     true
+}
+
+pub fn truncate_reply(text: &str) -> String {
+    if text.len() <= MAX_REPLY_BYTES {
+        return text.to_string();
+    }
+    let mut cut = MAX_REPLY_BYTES;
+    while cut > 0 && !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    text[..cut].to_string()
+}
+
+pub fn split_im(text: &str, split: char) -> Vec<String> {
+    if text.len() <= MAX_REPLY_BYTES {
+        return vec![text.to_string()];
+    }
+    let mut out = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        if rest.len() <= MAX_REPLY_BYTES {
+            out.push(rest.to_string());
+            break;
+        }
+        let mut cut = MAX_REPLY_BYTES;
+        while cut > 0 && !rest.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        if let Some(pos) = rest[..cut].rfind(split) {
+            if pos > 0 {
+                cut = pos;
+            }
+        }
+        out.push(rest[..cut].to_string());
+        rest = rest[cut..].trim_start_matches(split);
+    }
+    out
 }
 
 pub fn split_reply(text: &str) -> Vec<String> {

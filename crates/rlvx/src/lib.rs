@@ -28,7 +28,10 @@ pub use engine::Engine;
 pub use fake::FakeHost;
 pub use host::{Host, ImQueryConsent, ObjectKind, WornItem};
 pub use settings::Settings;
-pub use types::{CmdRet, Command, ParamType};
+pub use types::{
+    truncate_reply, CmdRet, Command, ParamType, IM_LIST_DENY, IM_LIST_SUFFIX, IM_STOP_ENDSESSION,
+    IM_STOP_NOSESSION,
+};
 
 pub const CRATE_NAME: &str = "RLVx";
 pub const CRATE_TITLE: &str = "RLV Extended";

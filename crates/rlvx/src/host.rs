@@ -37,6 +37,7 @@ pub struct WornItem {
     pub layer: Option<String>,
     pub nostrip: bool,
     pub shared: bool,
+    pub object_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -176,6 +177,15 @@ pub trait Host {
     }
     fn item_nostrip(&self, _item_id: &str) -> bool {
         false
+    }
+    fn is_temp_attachment(&self, _object_id: &str) -> bool {
+        false
+    }
+    fn object_name(&self, object_id: &str) -> String {
+        object_id.to_string()
+    }
+    fn lookup_name(&self, _id: &str) -> Option<String> {
+        None
     }
 }
 

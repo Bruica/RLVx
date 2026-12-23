@@ -51,14 +51,8 @@ fn dictionary_matches_frozen_firestorm_fixture() {
 fn getcommand_lists_dictionary_and_sec_names() {
     let mut host = FakeHost::fixture();
     let mut engine = Engine::new(true);
-    engine.process_owner_say(&mut host, "object-a", "@getcommand=1234");
-    let reply = host
-        .replies
-        .iter()
-        .filter(|(channel, _)| *channel == 1234)
-        .map(|(_, text)| text.as_str())
-        .collect::<Vec<_>>()
-        .join("/");
+    engine.process_owner_say(&mut host, "console", "@getcommand=0");
+    let reply = host.last_reply().unwrap().to_string();
     let names: Vec<&str> = reply.split('/').collect();
     for entry in firestorm_entries() {
         assert!(names.contains(&entry.name), "missing {}", entry.name);
@@ -88,16 +82,8 @@ fn getcommand_filters_and_separators() {
     engine.process_owner_say(&mut host, "object-a", "@getcommand:;reply=1234");
     assert!(host.last_reply().unwrap().contains("version"));
 
-    engine.process_owner_say(&mut host, "object-a", "@getcommand:;add=1234");
-    let add = host
-        .replies
-        .iter()
-        .rev()
-        .filter(|(channel, _)| *channel == 1234)
-        .map(|(_, text)| text.clone())
-        .collect::<Vec<_>>()
-        .join("/");
-    assert!(add.contains("jump"));
+    engine.process_owner_say(&mut host, "console", "@getcommand:;add=0");
+    assert!(host.last_reply().unwrap().contains("jump"));
 
     engine.process_owner_say(&mut host, "object-a", "@getcommand:foo;any;|=1234");
     assert_eq!(host.last_reply().unwrap(), "");

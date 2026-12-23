@@ -407,7 +407,7 @@ Reply channels follow Firestorm: objects need a channel greater than 0, channel 
 - Types: addrem
 - Syntax: `@behaviour[:option]=param`
 - Options and defaults: see Firestorm RLVa for `emote`
-- RLVa behavior and host effect: Blocks /me emotes.
+- RLVa behavior and host effect: While @sendchat is held, lifts the 20 character emote cut. Emotes with blocked punctuation are still filtered.
 - Sample commands: @emote=n / @emote=y
 - Expected success result: command accepted; restriction, force, or reply applied
 - Expected failure cases: syntax, option, param, unknown, lock, duplicate, unset, blocked
@@ -813,7 +813,7 @@ Reply channels follow Firestorm: objects need a channel greater than 0, channel 
 - Types: addrem
 - Syntax: `@behaviour[:option]=param`
 - Options and defaults: see Firestorm RLVa for `sendchat`
-- RLVa behavior and host effect: Blocks outgoing chat.
+- RLVa behavior and host effect: Filters outgoing channel 0 chat through filter_chat. OOC, short slash commands, and allowed emotes can still pass.
 - Sample commands: @sendchat=n / @sendchat=y
 - Expected success result: command accepted; restriction, force, or reply applied
 - Expected failure cases: syntax, option, param, unknown, lock, duplicate, unset, blocked
@@ -2297,7 +2297,7 @@ Reply channels follow Firestorm: objects need a channel greater than 0, channel 
 - Types: force
 - Syntax: `@behaviour[:option]=param`
 - Options and defaults: see Firestorm RLVa for `sitground`
-- RLVa behavior and host effect: Sits on the ground.
+- RLVa behavior and host effect: Sits on the ground. If the avatar is seated on an object, stands first and finishes the ground sit after the stand.
 - Sample commands: @sitground=force
 - Expected success result: command accepted; restriction, force, or reply applied
 - Expected failure cases: syntax, option, param, unknown, lock, duplicate, unset, blocked
@@ -2507,7 +2507,7 @@ Reply channels follow Firestorm: objects need a channel greater than 0, channel 
 - Types: reply
 - Syntax: `@behaviour[:option]=param`
 - Options and defaults: see Firestorm RLVa for `getcommand`
-- RLVa behavior and host effect: Lists dictionary names in Firestorm order, including synonyms, deprecated names, and _sec names.
+- RLVa behavior and host effect: Lists dictionary names in Firestorm order, including synonyms, deprecated names, and _sec names. A channel reply is truncated at 1023 bytes.
 - Sample commands: @getcommand=1234
 - Expected success result: command accepted; restriction, force, or reply applied
 - Expected failure cases: syntax, option, param, unknown, lock, duplicate, unset, blocked
@@ -2661,7 +2661,7 @@ Reply channels follow Firestorm: objects need a channel greater than 0, channel 
 - Types: reply
 - Syntax: `@behaviour[:option]=param`
 - Options and defaults: see Firestorm RLVa for `getsitid`
-- RLVa behavior and host effect: Replies with the seat UUID, or the null UUID when standing.
+- RLVa behavior and host effect: Replies with the root UUID of the seat, or the null UUID when standing or sitting on the ground.
 - Sample commands: @getsitid=1234
 - Expected success result: command accepted; restriction, force, or reply applied
 - Expected failure cases: syntax, option, param, unknown, lock, duplicate, unset, blocked
