@@ -1,5 +1,7 @@
 # Viewer integration
 
+Copyright (c) 2026 RLVx contributors. LGPL 2.1 only. See LICENSE and NOTICE.
+
 A viewer uses RLVx by implementing `Host` and calling the engine. The library parses OwnerSay, stores restrictions, answers queries, and decides whether an action is allowed. The viewer performs the action.
 
 ## Startup

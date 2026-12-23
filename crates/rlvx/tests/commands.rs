@@ -1,3 +1,9 @@
+// Copyright (c) 2026 RLVx contributors
+// SPDX-License-Identifier: LGPL-2.1-only
+//
+// Portions derived from Kitty Barnett RLVa, Copyright (c) 2009-2020,
+// and from Firestorm / Linden Lab viewer sources. See LICENSE and NOTICE.
+// This file was rewritten in Rust for RLVx in 2026.
 use rlvx::dictionary::firestorm_entries;
 use rlvx::types::ParamType;
 use rlvx::{CmdRet, Engine, FakeHost, Host};

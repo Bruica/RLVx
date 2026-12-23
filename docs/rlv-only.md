@@ -1,5 +1,7 @@
 # Classic RLV names unknown in RLVx
 
+Copyright (c) 2026 RLVx contributors. LGPL 2.1 only. See LICENSE and NOTICE.
+
 These names exist in Marine Kelley's RLV and/or the SL wiki spec. Firestorm RLVa does not implement them. RLVx matches RLVa: each sample fails unknown, and none appear in `@getcommand`.
 
 ## `camdrawmin`

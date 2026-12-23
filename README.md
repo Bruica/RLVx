@@ -39,4 +39,12 @@ cargo test
 
 ## License
 
-LGPL 2.1 only. See `LICENSE` and `NOTICE`.
+Copyright (c) 2026 RLVx contributors.
+
+RLVx is licensed under the GNU Lesser General Public License, version 2.1
+only. See `LICENSE`.
+
+This crate ports RestrainedLove / RLVa command behavior from Kitty Barnett's
+RLVa and the Firestorm viewer sources. Those sources stay under LGPL 2.1.
+Kitty Barnett, Firestorm, and Linden Lab copyright notices are kept in
+`NOTICE`. Source files were rewritten in Rust for RLVx in 2026.

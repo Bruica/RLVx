@@ -1,5 +1,7 @@
 # Project notes
 
+Copyright (c) 2026 RLVx contributors. LGPL 2.1 only. See LICENSE and NOTICE.
+
 A viewer can hook RLVx up now. They implement Host, feed OwnerSay into the engine, and ask the can_* methods before doing anything. The library handles parsing, restriction state, exceptions, locks, settings, force decisions, and the yes or no answers. The viewer still has to sit, wear, teleport, send replies, draw UI, and talk to the sim.
 
 ## Hookup

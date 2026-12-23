@@ -1,5 +1,7 @@
 # RLVx command reference
 
+Copyright (c) 2026 RLVx contributors. LGPL 2.1 only. See LICENSE and NOTICE.
+
 Pre-extension RLVx implements the Firestorm RLVa catalog. Reported versions stay RLV 3.4.3 / RLVa 2.4.2, implementation id 13.
 
 OwnerSay strings start with `@` and split on commas. Format is `behaviour[:option]=param`. `n`/`add` lock, `y`/`rem` unlock, `force` acts, and an integer is a reply channel.

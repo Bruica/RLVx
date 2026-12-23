@@ -1,21 +1,60 @@
 RLVx (RLV Extended)
 Copyright (c) 2026 RLVx contributors
 
-This library ports RestrainedLove / RLVa command behavior from the Firestorm
-viewer and Kitty Barnett's RLVa implementation.
+This library is free software; you can redistribute it and/or modify it
+under the terms of the GNU Lesser General Public License as published by
+the Free Software Foundation; version 2.1 of the License only.
 
-Ported behavior and command semantics are derived from:
-- Kitty Barnett, RLVa, GNU Lesser General Public License version 2.1
-- Firestorm Viewer, RLVa sources under indra/newview/rlv*, LGPL 2.1
+This library is distributed in the hope that it will be useful, but
+WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser
+General Public License for more details.
+
+You should have received a copy of the GNU Lesser General Public License
+along with this library; if not, see <https://www.gnu.org/licenses/>.
+
+RLVx is a Rust port of RestrainedLove / RLVa command behavior. The
+original C++ sources were rewritten for this crate in 2026. Behavior and
+command semantics are derived from:
+
+- Kitty Barnett, RLVa
+  Copyright (c) 2009-2020, Kitty Barnett
+  GNU Lesser General Public License version 2.1
+
+- Firestorm Viewer, RLVa sources under indra/newview/rlv*
+  Firestorm Viewer Project
+  GNU Lesser General Public License version 2.1
+
 - Linden Lab viewer sources used by those trees
+  Copyright (C) Linden Research, Inc.
+  Second Life Viewer Source Code
+  GNU Lesser General Public License version 2.1 only
 
-Original RLVa copyright notices from the Firestorm/Kitty sources:
+Original RLVa notice from the Kitty / Firestorm sources:
 
   Copyright (c) 2009-2020, Kitty Barnett
-  The source code in this file is provided to you under the terms of the
-  GNU Lesser General Public License, version 2.1
 
-This crate is licensed under the GNU Lesser General Public License, version 2.1
-only. See LICENSE.
+  The source code in this file is provided to you under the terms of the
+  GNU Lesser General Public License, version 2.1, but WITHOUT ANY WARRANTY;
+  without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+  PARTICULAR PURPOSE. Terms of the LGPL can be found in doc/LGPL-licence.txt
+  in this distribution, or online at http://www.gnu.org/licenses/lgpl-2.1.txt
+
+  By copying, modifying or distributing this software, you acknowledge that
+  you have read and understood your obligations described above, and agree to
+  abide by those obligations.
+
+Original Linden Lab notice used by the Second Life / Firestorm viewer:
+
+  Second Life Viewer Source Code
+  Copyright (C) Linden Research, Inc.
+
+  This library is free software; you can redistribute it and/or
+  modify it under the terms of the GNU Lesser General Public
+  License as published by the Free Software Foundation;
+  version 2.1 of the License only.
+
+This crate is licensed under the GNU Lesser General Public License,
+version 2.1 only. See LICENSE.
 
 Aurora Viewer sources were not used. Aurora redistributed RLVa as GPL-3.
