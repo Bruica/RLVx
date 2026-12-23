@@ -39,6 +39,9 @@ pub struct Settings {
     pub blocked_experiences: Vec<String>,
 }
 
+/// Firestorm `RLVaBlockedExperiences` default.
+pub const DEFAULT_BLOCKED_EXPERIENCE: &str = "bfe25fb4-222c-11e5-85a2-fa4c4ccaa202";
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -61,7 +64,7 @@ impl Default for Settings {
             can_ooc: true,
             show_ellipsis: true,
             experience_maturity_threshold: 2,
-            blocked_experiences: Vec::new(),
+            blocked_experiences: vec![DEFAULT_BLOCKED_EXPERIENCE.into()],
         }
     }
 }

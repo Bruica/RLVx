@@ -13,11 +13,12 @@ use crate::parse::{is_valid_reply_channel, parse_command, split_ownersay};
 use crate::settings::Settings;
 use crate::types::{
     is_uuid, split_im, truncate_reply, version_impl_num, version_num, version_string, BhvrFlags,
-    ChatVolume, CmdRet, Command, OptionKind, ParamType, IM_LIST_DENY, IM_LIST_SUFFIX,
-    IM_STOP_ENDSESSION, IM_STOP_NOSESSION, NULL_UUID, SIM_ACCESS_ADULT, SIM_ACCESS_MATURE,
+    ChatVolume, CmdRet, Command, OptionKind, ParamType, BLOCKED_NAME_TTL_SECS, IM_LIST_DENY,
+    IM_LIST_SUFFIX, IM_STOP_ENDSESSION, IM_STOP_NOSESSION, ISSUER_LOOKUP_MISS_LIMIT, MAX_HOVER_Z,
+    MIN_HOVER_Z, NULL_UUID, SETGROUP_THROTTLE_SECS, SIM_ACCESS_ADULT, SIM_ACCESS_MATURE,
     SIM_ACCESS_PG,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone, Debug)]
 struct HeldCommand {
@@ -31,6 +32,8 @@ struct HeldCommand {
 #[derive(Clone, Debug, Default)]
 struct ObjectState {
     commands: Vec<HeldCommand>,
+    looked_up: bool,
+    lookup_misses: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -45,16 +48,17 @@ pub struct Engine {
     experimental: bool,
     settings: Settings,
     entries: Vec<DictEntry>,
-    objects: HashMap<String, ObjectState>,
+    objects: BTreeMap<String, ObjectState>,
     blocked: HashSet<String>,
-    blocked_names: Vec<String>,
+    blocked_names: Vec<(String, f64)>,
     pending_ground_sit: bool,
     retained: Vec<(String, String)>,
     pending_im: Vec<(String, String)>,
     notify: Vec<NotifyListen>,
     modifiers: HashMap<String, Vec<(String, f32)>>,
     im_limits: HashMap<String, Vec<(String, f32, Option<f32>)>>,
-    group_throttle: HashMap<String, f64>,
+    group_throttle_until: f64,
+    group_throttle_owner: Option<String>,
     exclusive: HashMap<String, String>,
     locks: LockState,
 }
@@ -71,7 +75,7 @@ impl Engine {
             experimental: settings.experimental,
             entries: active_entries(settings.experimental),
             settings,
-            objects: HashMap::new(),
+            objects: BTreeMap::new(),
             blocked: HashSet::new(),
             blocked_names: Vec::new(),
             pending_ground_sit: false,
@@ -80,7 +84,8 @@ impl Engine {
             notify: Vec::new(),
             modifiers: HashMap::new(),
             im_limits: HashMap::new(),
-            group_throttle: HashMap::new(),
+            group_throttle_until: 0.0,
+            group_throttle_owner: None,
             exclusive: HashMap::new(),
             locks: LockState::default(),
         }
@@ -178,28 +183,75 @@ impl Engine {
                 .any(|id| id == experience_id)
     }
 
-    pub fn on_experience_attach(&mut self, experience_id: &str, maturity: u8, object_name: &str) {
+    pub fn on_experience_attach<H: Host>(
+        &mut self,
+        host: &H,
+        experience_id: &str,
+        maturity: u8,
+        object_name: &str,
+    ) {
+        self.expire_blocked_names(host);
         if !self.is_allowed_experience(experience_id, maturity)
-            && !self.blocked_names.iter().any(|name| name == object_name)
+            && !self.blocked_names.iter().any(|(name, _)| name == object_name)
         {
-            self.blocked_names.push(object_name.to_string());
+            self.blocked_names
+                .push((object_name.to_string(), host.now_secs()));
+        }
+    }
+
+    pub fn has_unresolved_blocked_object<H: Host>(&mut self, host: &H) -> bool {
+        self.expire_blocked_names(host);
+        !self.blocked_names.is_empty()
+    }
+
+    pub fn on_gc<H: Host>(&mut self, host: &mut H) {
+        self.expire_blocked_names(host);
+        let ids: Vec<String> = self.objects.keys().cloned().collect();
+        for object_id in ids {
+            if host.object_exists(&object_id) {
+                if let Some(obj) = self.objects.get_mut(&object_id) {
+                    obj.looked_up = true;
+                    obj.lookup_misses = 0;
+                }
+                continue;
+            }
+            let expire = self.objects.get(&object_id).is_some_and(|obj| {
+                obj.looked_up || obj.lookup_misses + 1 > ISSUER_LOOKUP_MISS_LIMIT
+            });
+            if expire {
+                let _ = self.process_one(host, &object_id, "clear", true);
+                self.clear_issuer(&object_id);
+            } else if let Some(obj) = self.objects.get_mut(&object_id) {
+                obj.lookup_misses = obj.lookup_misses.saturating_add(1);
+            }
         }
     }
 
     pub fn resolve_blocked_attachment<H: Host>(&mut self, host: &mut H, object_id: &str) {
+        self.expire_blocked_names(host);
         if !host.is_temp_attachment(object_id) {
             return;
         }
         let name = host.object_name(object_id);
-        if let Some(idx) = self.blocked_names.iter().position(|blocked| blocked == &name) {
+        if let Some(idx) = self
+            .blocked_names
+            .iter()
+            .position(|(blocked, _)| blocked == &name)
+        {
             self.blocked_names.remove(idx);
             self.blocked.insert(object_id.to_string());
             let _ = self.process_one(host, object_id, "clear", true);
         }
     }
 
-    fn source_blocked<H: Host>(&self, host: &H, object_id: &str) -> bool {
-        self.blocked.contains(object_id) || self.blocked_names.iter().any(|name| name == &host.object_name(object_id))
+    fn expire_blocked_names<H: Host>(&mut self, host: &H) {
+        let now = host.now_secs();
+        self.blocked_names
+            .retain(|(_, added)| now - *added < BLOCKED_NAME_TTL_SECS);
+    }
+
+    fn source_blocked(&self, object_id: &str) -> bool {
+        self.blocked.contains(object_id)
     }
 
     pub fn process_retained<H: Host>(&mut self, host: &mut H) {
@@ -221,16 +273,8 @@ impl Engine {
             return Vec::new();
         }
         let mut results = Vec::new();
-        let mut commands = split_ownersay(message).into_iter();
-        while let Some(command) = commands.next() {
-            let ret = self.process_one(host, object_id, &command, true);
-            results.push(ret);
-            if ret == CmdRet::SuccessDelayed {
-                for rest in commands {
-                    self.retained.push((object_id.to_string(), rest));
-                }
-                break;
-            }
+        for command in split_ownersay(message) {
+            results.push(self.process_one(host, object_id, &command, true));
         }
         results
     }
@@ -250,7 +294,8 @@ impl Engine {
         if from_object && host.is_temp_attachment(object_id) && !self.settings.enable_temp_attach {
             return CmdRet::FailedDisabled;
         }
-        if self.source_blocked(host, object_id)
+        self.expire_blocked_names(host);
+        if self.source_blocked(object_id)
             && parsed.param_type != ParamType::Remove
             && parsed.param_type != ParamType::Clear
         {
@@ -269,13 +314,16 @@ impl Engine {
     pub fn process_im_query<H: Host>(&mut self, host: &mut H, sender: &str, message: &str) -> bool {
         if message == "@stopim" {
             if !self.can_start_im_now(host, sender, true) {
-                host.send_im(sender, IM_STOP_ENDSESSION);
+                host.send_busy_im(sender, IM_STOP_ENDSESSION);
+                if host.has_open_session(sender) {
+                    host.end_im_session(sender);
+                }
                 return true;
             }
             if !self.settings.enable_im_query || !host.enable_im_query() {
                 return false;
             }
-            host.send_im(sender, IM_STOP_NOSESSION);
+            host.send_busy_im(sender, IM_STOP_NOSESSION);
             return true;
         }
         if !self.settings.enable_im_query || !host.enable_im_query() {
@@ -283,13 +331,13 @@ impl Engine {
         }
         match message {
             "@version" => {
-                host.send_im(sender, &version_string(false, false));
+                host.send_busy_im(sender, &version_string(false, false));
                 true
             }
             "@list" | "@except" => {
                 match host.approve_im_query(sender, message) {
                     ImQueryConsent::Allow => self.send_im_query_reply(host, sender, message),
-                    ImQueryConsent::Deny => host.send_im(sender, IM_LIST_DENY),
+                    ImQueryConsent::Deny => host.send_busy_im(sender, IM_LIST_DENY),
                     ImQueryConsent::Pending => {
                         if !self
                             .pending_im
@@ -323,7 +371,7 @@ impl Engine {
         if allow {
             self.send_im_query_reply(host, sender, command);
         } else {
-            host.send_im(sender, IM_LIST_DENY);
+            host.send_busy_im(sender, IM_LIST_DENY);
         }
         true
     }
@@ -411,8 +459,10 @@ impl Engine {
         let Some(entry) = lookup(&self.entries, name, cmd.param_type).cloned() else {
             return if cmd.param_type == ParamType::Reply {
                 self.fail_reply(host, object_id, cmd, CmdRet::FailedUnknown)
-            } else {
+            } else if cmd.param_type == ParamType::Force {
                 CmdRet::FailedUnknown
+            } else {
+                CmdRet::FailedParam
             };
         };
         if strict && !entry.flags.contains(BhvrFlags::STRICT) {
@@ -576,6 +626,11 @@ impl Engine {
         if entry.canonical == "setenv" && self.settings.no_set_env {
             return CmdRet::FailedDisabled;
         }
+        if host.object_exists(object_id) {
+            if let Some(obj) = self.objects.get_mut(object_id) {
+                obj.looked_up = true;
+            }
+        }
         if matches!(entry.canonical, "setcam" | "setdebug" | "setenv") {
             if let Some(holder) = self.exclusive.get(entry.canonical) {
                 if holder != object_id {
@@ -627,9 +682,12 @@ impl Engine {
                 .or_default()
                 .push((object_id.to_string(), value));
         }
-        self.objects
-            .entry(object_id.to_string())
-            .or_default()
+        let looked_up = host.object_exists(object_id);
+        let state = self.objects.entry(object_id.to_string()).or_default();
+        if looked_up {
+            state.looked_up = true;
+        }
+        state
             .commands
             .push(HeldCommand {
                 raw: status_token(cmd),
@@ -670,6 +728,9 @@ impl Engine {
         });
         if !held {
             return CmdRet::FailedUnset;
+        }
+        if entry.canonical == "setenv" && self.settings.no_set_env {
+            return CmdRet::FailedDisabled;
         }
         if entry.option == OptionKind::Folder {
             if let Err(ret) = self.require_shared_folder(host, &cmd.option) {
@@ -726,11 +787,7 @@ impl Engine {
     }
 
     fn process_clear<H: Host>(&mut self, host: &mut H, object_id: &str, cmd: &Command) -> CmdRet {
-        let filter = if !cmd.option.is_empty() {
-            cmd.option.clone()
-        } else {
-            cmd.param.clone()
-        };
+        let filter = cmd.param.clone();
         let held: Vec<HeldCommand> = self
             .objects
             .get(object_id)
@@ -766,7 +823,7 @@ impl Engine {
                     return CmdRet::FailedLock;
                 }
                 if cmd.option == NULL_UUID {
-                    return self.force_ground_sit(host);
+                    return self.force_ground_sit(host, object_id);
                 }
                 if !host.sit_target_exists(&cmd.option) {
                     return CmdRet::FailedOption;
@@ -774,7 +831,7 @@ impl Engine {
                 host.sit(&cmd.option);
                 CmdRet::Success
             }
-            "sitground" => self.force_ground_sit(host),
+            "sitground" => self.force_ground_sit(host, object_id),
             "fly" => {
                 let start = if cmd.option.is_empty() {
                     true
@@ -799,26 +856,9 @@ impl Engine {
                 CmdRet::Success
             }
             "adjustheight" => self.adjust_height(host, cmd),
-            "setgroup" => {
-                if cmd.option.is_empty() {
-                    return CmdRet::FailedOption;
-                }
-                if self.has_except("setgroup", object_id) {
-                    return CmdRet::FailedLock;
-                }
-                if let Some(last) = self.group_throttle.get(object_id) {
-                    if host.now_secs() - last < 60.0 {
-                        return CmdRet::FailedDisabled;
-                    }
-                }
-                if !host.set_group(&cmd.option) {
-                    return CmdRet::FailedOption;
-                }
-                self.group_throttle.insert(object_id.to_string(), host.now_secs());
-                CmdRet::Success
-            }
+            "setgroup" => self.force_set_group(host, object_id, cmd),
             "tpto" => {
-                if !self.can_teleport_location(host) {
+                if self.has_except("tploc", object_id) || !self.can_stand_except(host, object_id) {
                     return CmdRet::FailedLock;
                 }
                 self.tpto(host, cmd)
@@ -834,10 +874,16 @@ impl Engine {
                 CmdRet::Success
             }
             "setcam_eyeoffset" => {
+                if !self.can_change_camera_preset(object_id) {
+                    return CmdRet::FailedLock;
+                }
                 host.set_eye_offset(&cmd.option);
                 CmdRet::Success
             }
             "setcam_eyeoffsetscale" => {
+                if !self.can_change_camera_preset(object_id) {
+                    return CmdRet::FailedLock;
+                }
                 let Ok(v) = cmd.option.parse::<f32>() else {
                     return CmdRet::FailedOption;
                 };
@@ -845,6 +891,9 @@ impl Engine {
                 CmdRet::Success
             }
             "setcam_focusoffset" => {
+                if !self.can_change_camera_preset(object_id) {
+                    return CmdRet::FailedLock;
+                }
                 host.set_focus_offset(&cmd.option);
                 CmdRet::Success
             }
@@ -871,19 +920,25 @@ impl Engine {
                 CmdRet::Success
             }
             "setoverlay_tween" => {
+                if !self.objects.contains_key(object_id) {
+                    return CmdRet::FailedNoBehaviour;
+                }
+                if !host.overlay_exists(object_id) {
+                    return CmdRet::FailedLock;
+                }
                 let parts: Vec<&str> = cmd.option.split(';').collect();
                 if parts.len() != 3 {
                     return CmdRet::FailedOption;
                 }
-                if !self.object_has(object_id, "setoverlay") {
-                    return CmdRet::FailedNoBehaviour;
-                }
-                if !parts[0].is_empty() {
-                    host.overlay_set(object_id, "alpha", Some(parts[0]));
-                }
-                if !parts[1].is_empty() {
-                    host.overlay_set(object_id, "tint", Some(parts[1]));
-                }
+                let Ok(duration) = parts[2].parse::<f32>() else {
+                    return CmdRet::FailedOption;
+                };
+                host.overlay_tween(
+                    object_id,
+                    if parts[0].is_empty() { None } else { Some(parts[0]) },
+                    if parts[1].is_empty() { None } else { Some(parts[1]) },
+                    duration,
+                );
                 CmdRet::Success
             }
             "attach" | "attachall" | "attachover" | "attachallover" | "attachthis" | "attachallthis"
@@ -892,10 +947,21 @@ impl Engine {
                 self.force_detach(host, object_id, cmd, entry.canonical)
             }
             "remoutfit" => {
-                if cmd.option.is_empty() {
-                    return CmdRet::FailedOption;
+                if self.has_except("remoutfit", object_id) {
+                    return CmdRet::FailedLock;
                 }
-                if self.has_except("remoutfit", object_id) || !self.locks.can_remove_layer(&cmd.option) {
+                if cmd.option.is_empty() {
+                    for layer in wearable_layers() {
+                        if matches!(layer, "skin" | "eyes" | "hair" | "shape") {
+                            continue;
+                        }
+                        if host.worn_layer(layer) && self.locks.can_remove_layer(layer) {
+                            host.remove_layer(layer);
+                        }
+                    }
+                    return CmdRet::Success;
+                }
+                if !self.locks.can_remove_layer(&cmd.option) {
                     return CmdRet::FailedLock;
                 }
                 host.remove_layer(&cmd.option);
@@ -912,12 +978,17 @@ impl Engine {
         if Self::object_context_pending(host, object_id, canonical) {
             return CmdRet::SuccessDelayed;
         }
-        let replace = !canonical.contains("over") || canonical.contains("orreplace");
+        let mut replace = !canonical.contains("over") || canonical.contains("orreplace");
         let subtree = canonical.contains("all");
         let path = match self.resolve_force_folder(host, object_id, cmd, canonical) {
             Ok(path) => path,
             Err(ret) => return ret,
         };
+        if let Some(folder) = host.shared_root().and_then(|root| find_folder_clone(&root, &path)) {
+            if let Some(prefixed) = self.folder_wear_replace(&folder.name) {
+                replace = prefixed;
+            }
+        }
         if !self.locks.folder_allows(&path, true, true) && !self.locks.folder_allows(&cmd.option, true, true) {
             return CmdRet::FailedLock;
         }
@@ -932,10 +1003,46 @@ impl Engine {
         {
             return CmdRet::FailedLock;
         }
-        if !host.wear_folder(&path, replace, subtree) && !host.wear_folder(&cmd.option, replace, subtree) {
+        if !self.wear_folder_with_prefixes(host, &path, replace, subtree)
+            && !self.wear_folder_with_prefixes(host, &cmd.option, replace, subtree)
+        {
             return CmdRet::FailedOption;
         }
         CmdRet::Success
+    }
+
+    fn wear_folder_with_prefixes<H: Host>(
+        &self,
+        host: &mut H,
+        path: &str,
+        replace: bool,
+        subtree: bool,
+    ) -> bool {
+        let Some(root) = host.shared_root() else {
+            return false;
+        };
+        let Some(folder) = find_folder_clone(&root, path) else {
+            return false;
+        };
+        let replace = self.folder_wear_replace(&folder.name).unwrap_or(replace);
+        if !host.wear_folder(path, replace, false) {
+            return false;
+        }
+        if subtree {
+            for child in &folder.children {
+                if child.name.starts_with('.') && !child.folded {
+                    continue;
+                }
+                let child_path = if path.is_empty() {
+                    child.name.clone()
+                } else {
+                    format!("{path}/{}", child.name)
+                };
+                let child_replace = self.folder_wear_replace(&child.name).unwrap_or(replace);
+                let _ = self.wear_folder_with_prefixes(host, &child_path, child_replace, true);
+            }
+        }
+        true
     }
 
     fn force_wear_allowed<H: Host>(&self, host: &H, path: &str, subtree: bool, replace: bool) -> bool {
@@ -981,14 +1088,25 @@ impl Engine {
         if self.has_except("detach", object_id) || self.has_except("remattach", object_id) {
             return CmdRet::FailedLock;
         }
-        if cmd.option.is_empty() {
-            return CmdRet::FailedOption;
-        }
         if Self::object_context_pending(host, object_id, canonical) {
             return CmdRet::SuccessDelayed;
         }
+        if cmd.option.is_empty() {
+            for point in host.attachment_points() {
+                self.force_detach_point(host, &point);
+            }
+            return CmdRet::Success;
+        }
         if host.attachment_points().iter().any(|p| p == &cmd.option) {
             self.force_detach_point(host, &cmd.option);
+        } else if matches!(cmd.option.as_str(), "head" | "torso" | "arms" | "legs" | "hud") {
+            for point in host.attachment_points() {
+                if host.attachment_group(&point) == Some(cmd.option.as_str()) {
+                    self.force_detach_point(host, &point);
+                }
+            }
+        } else if is_uuid(&cmd.option) {
+            host.detach_object(&cmd.option);
         } else {
             let path = match self.resolve_force_folder(host, object_id, cmd, canonical) {
                 Ok(path) => path,
@@ -1002,8 +1120,10 @@ impl Engine {
         CmdRet::Success
     }
 
-    fn force_ground_sit<H: Host>(&mut self, host: &mut H) -> CmdRet {
-        if self.has("sit") || (host.is_sitting() && self.has("unsit")) {
+    fn force_ground_sit<H: Host>(&mut self, host: &mut H, object_id: &str) -> CmdRet {
+        if self.has_except("sit", object_id)
+            || (host.is_sitting() && self.has_except("unsit", object_id))
+        {
             return CmdRet::FailedLock;
         }
         if host.sitting_on().is_some() {
@@ -1050,8 +1170,6 @@ impl Engine {
             host.detach_object(object_id);
         } else if let Some(layer) = &item.layer {
             host.remove_layer(layer);
-        } else if let Some(point) = &item.point {
-            host.detach_point(point);
         }
     }
 
@@ -1125,8 +1243,71 @@ impl Engine {
         } else {
             return CmdRet::FailedOption;
         };
-        host.set_hover_m(meters);
+        host.set_hover_m(meters.clamp(MIN_HOVER_Z, MAX_HOVER_Z));
         CmdRet::Success
+    }
+
+    fn force_set_group<H: Host>(&mut self, host: &mut H, object_id: &str, cmd: &Command) -> CmdRet {
+        if self.has_except("setgroup", object_id) {
+            return CmdRet::FailedLock;
+        }
+        let parts: Vec<&str> = cmd.option.split(';').collect();
+        if parts.is_empty() || parts.len() > 2 || parts[0].is_empty() {
+            return CmdRet::FailedOption;
+        }
+        let target = parts[0];
+        let resolved = if target.eq_ignore_ascii_case("none") {
+            Some("none".to_string())
+        } else if is_uuid(target) {
+            if target == NULL_UUID || host.groups().iter().any(|(id, _)| id.eq_ignore_ascii_case(target)) {
+                Some(target.to_string())
+            } else {
+                None
+            }
+        } else {
+            let mut found = None;
+            for (id, name) in host.groups() {
+                if name.to_ascii_lowercase().starts_with(&target.to_ascii_lowercase()) {
+                    let exact = name.len() == target.len();
+                    found = Some(id);
+                    if exact {
+                        break;
+                    }
+                }
+            }
+            found
+        };
+        let Some(group) = resolved else {
+            return CmdRet::FailedOption;
+        };
+        if !self.check_group_throttle(host, object_id) {
+            return CmdRet::FailedThrottled;
+        }
+        let ok = if parts.len() == 2 {
+            host.set_group_role(&group, parts[1])
+        } else {
+            host.set_group(&group)
+        };
+        if ok {
+            CmdRet::Success
+        } else {
+            CmdRet::FailedOption
+        }
+    }
+
+    fn check_group_throttle<H: Host>(&mut self, host: &H, object_id: &str) -> bool {
+        let now = host.now_secs();
+        if now >= self.group_throttle_until {
+            self.group_throttle_until = now + SETGROUP_THROTTLE_SECS;
+            self.group_throttle_owner = None;
+            return true;
+        }
+        if self.group_throttle_owner.is_none() && self.object_has(object_id, "setgroup") {
+            self.group_throttle_owner = Some(object_id.to_string());
+            self.group_throttle_until = now + SETGROUP_THROTTLE_SECS;
+            return true;
+        }
+        false
     }
 
     fn tpto<H: Host>(&self, host: &mut H, cmd: &Command) -> CmdRet {
@@ -1170,6 +1351,11 @@ impl Engine {
             return CmdRet::FailedParam;
         }
         let (text, ret) = self.reply_text(host, object_id, cmd, entry);
+        let (text, ret) = if matches!(entry.canonical, "getattach" | "getoutfit") {
+            self.reply_worn_query(host, object_id, cmd, entry)
+        } else {
+            (text, ret)
+        };
         self.send_reply_channel(host, channel, &text);
         ret
     }
@@ -1191,7 +1377,7 @@ impl Engine {
                 let mut parts = cmd.option.split(';');
                 let filter = parts.next().unwrap_or("");
                 let kind = parts.next().unwrap_or("any");
-                let sep = parts.next().unwrap_or("/");
+                let sep = parts.next().unwrap_or(";");
                 let param_type = match kind {
                     "" | "any" => None,
                     "add" => Some(ParamType::Add),
@@ -1200,7 +1386,12 @@ impl Engine {
                     _ => return (String::new(), CmdRet::FailedOption),
                 };
                 (
-                    getcommand_list(&self.entries, filter, param_type, if sep.is_empty() { "/" } else { sep }),
+                    getcommand_list(
+                        &self.entries,
+                        filter,
+                        param_type,
+                        if sep.is_empty() { ";" } else { sep },
+                    ),
                     CmdRet::Success,
                 )
             }
@@ -1227,9 +1418,15 @@ impl Engine {
             "getinv" => self.reply_getinv(host, cmd, false),
             "getinvworn" => self.reply_getinvworn(host, cmd),
             "findfolder" => {
-                let found = host.find_shared_path(&cmd.option, false);
-                (found.into_iter().next().unwrap_or_default(), CmdRet::Success)
+                if cmd.option.is_empty() {
+                    (String::new(), CmdRet::FailedOption)
+                } else {
+                    let found = host.find_shared_path(&cmd.option, true);
+                    let best = found.into_iter().max_by_key(|path| path.matches('/').count());
+                    (best.unwrap_or_default(), CmdRet::Success)
+                }
             }
+            "findfolders" if cmd.option.is_empty() => (String::new(), CmdRet::FailedOption),
             "findfolders" => (host.find_shared_path(&cmd.option, true).join(","), CmdRet::Success),
             "getpath" | "getpathnew" => (
                 host.path_of_item(&cmd.option, entry.canonical == "getpathnew")
@@ -1252,32 +1449,21 @@ impl Engine {
                 CmdRet::Success,
             ),
             "getattachnames" => (
-                host.attachment_points()
-                    .into_iter()
-                    .filter(|point| {
-                        !host.worn_on_point(point).is_empty()
-                            && (!self.settings.hide_locked_attach || self.locks.can_detach_point(point))
-                    })
-                    .collect::<Vec<_>>()
-                    .join(","),
+                self.attach_names(host, &cmd.option, |_engine, host, point| {
+                    !host.worn_on_point(point).is_empty()
+                }),
                 CmdRet::Success,
             ),
             "getaddattachnames" => (
-                host.attachment_points()
-                    .into_iter()
-                    .filter(|point| self.locks.can_attach_point(point))
-                    .collect::<Vec<_>>()
-                    .join(","),
+                self.attach_names(host, &cmd.option, |engine, _host, point| {
+                    engine.locks.can_attach_point(point)
+                }),
                 CmdRet::Success,
             ),
             "getremattachnames" => (
-                host.attachment_points()
-                    .into_iter()
-                    .filter(|point| {
-                        !host.worn_on_point(point).is_empty() && self.locks.can_detach_point(point)
-                    })
-                    .collect::<Vec<_>>()
-                    .join(","),
+                self.attach_names(host, &cmd.option, |engine, host, point| {
+                    !host.worn_on_point(point).is_empty() && engine.locks.can_detach_point(point)
+                }),
                 CmdRet::Success,
             ),
             "getoutfitnames" => (
@@ -1311,20 +1497,71 @@ impl Engine {
         }
     }
 
+    fn attach_names<H, F>(&self, host: &H, option: &str, mut keep: F) -> String
+    where
+        H: Host,
+        F: FnMut(&Self, &H, &str) -> bool,
+    {
+        let group = match option {
+            "" => None,
+            "head" | "torso" | "arms" | "legs" | "hud" => Some(option),
+            _ => None,
+        };
+        host.attachment_points()
+            .into_iter()
+            .filter(|point| group.map(|g| host.attachment_group(point) == Some(g)).unwrap_or(true))
+            .filter(|point| keep(self, host, point))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    fn point_shown_worn<H: Host>(&self, host: &H, object_id: &str, point: &str) -> bool {
+        if host.worn_on_point(point).is_empty() {
+            return false;
+        }
+        if !self.settings.hide_locked_attach {
+            return true;
+        }
+        host.worn_on_point(point).iter().any(|item| {
+            item.object_id
+                .as_deref()
+                .map(|id| self.locks.can_detach_object(id, Some(point)) || self.object_has(object_id, "detach"))
+                .unwrap_or_else(|| self.locks.can_detach_point(point))
+        }) || self.locks.can_detach_point(point)
+    }
+
+    fn layer_shown_worn<H: Host>(&self, host: &H, object_id: &str, layer: &str) -> bool {
+        if !host.worn_layer(layer) {
+            return false;
+        }
+        if matches!(layer, "skin" | "eyes" | "hair" | "shape") {
+            return true;
+        }
+        if !self.settings.hide_locked_layers {
+            return true;
+        }
+        self.locks.can_remove_layer(layer) || self.object_has(object_id, "remoutfit")
+    }
+
     fn reply_getattach<H: Host>(&self, host: &H, cmd: &Command) -> (String, CmdRet) {
         let points = host.attachment_points();
+        let issuer = "";
         if cmd.option.is_empty() {
             let mut bits = String::from("0");
             for point in points {
-                bits.push(if host.worn_on_point(&point).is_empty() { '0' } else { '1' });
+                bits.push(if self.point_shown_worn(host, issuer, &point) {
+                    '1'
+                } else {
+                    '0'
+                });
             }
             (bits, CmdRet::Success)
         } else if points.iter().any(|p| p == &cmd.option) {
             (
-                if host.worn_on_point(&cmd.option).is_empty() {
-                    "0".into()
-                } else {
+                if self.point_shown_worn(host, issuer, &cmd.option) {
                     "1".into()
+                } else {
+                    "0".into()
                 },
                 CmdRet::Success,
             )
@@ -1338,13 +1575,24 @@ impl Engine {
             (
                 wearable_layers()
                     .iter()
-                    .map(|layer| if host.worn_layer(layer) { '1' } else { '0' })
+                    .map(|layer| {
+                        if self.layer_shown_worn(host, "", layer) {
+                            '1'
+                        } else {
+                            '0'
+                        }
+                    })
                     .collect(),
                 CmdRet::Success,
             )
         } else if wearable_layers().contains(&cmd.option.as_str()) {
             (
-                if host.worn_layer(&cmd.option) { "1" } else { "0" }.into(),
+                if self.layer_shown_worn(host, "", &cmd.option) {
+                    "1"
+                } else {
+                    "0"
+                }
+                .into(),
                 CmdRet::Success,
             )
         } else {
@@ -1367,7 +1615,9 @@ impl Engine {
         let names: Vec<String> = folder
             .children
             .iter()
-            .filter(|child| !child.name.starts_with('.') && !child.name.contains('/'))
+            .filter(|child| {
+                !child.folded && !child.name.starts_with('.') && !child.name.contains('/')
+            })
             .map(|child| child.name.clone())
             .collect();
         (names.join(","), CmdRet::Success)
@@ -1386,10 +1636,74 @@ impl Engine {
             }
         };
         let mut reply = format!("|{}", wear_code(host, &folder));
-        for child in folder.children.iter().filter(|c| !c.name.starts_with('.')) {
-            reply.push_str(&format!("|{},{}", wear_code(host, child), child.name));
+        for child in folder
+            .children
+            .iter()
+            .filter(|c| !c.folded && !c.name.starts_with('.'))
+        {
+            reply.push_str(&format!(",{}|{}", child.name, wear_code(host, child)));
         }
         (reply, CmdRet::Success)
+    }
+
+    fn reply_worn_query<H: Host>(
+        &self,
+        host: &H,
+        object_id: &str,
+        cmd: &Command,
+        entry: &DictEntry,
+    ) -> (String, CmdRet) {
+        if entry.canonical == "getattach" {
+            let points = host.attachment_points();
+            if cmd.option.is_empty() {
+                let mut bits = String::from("0");
+                for point in points {
+                    bits.push(if self.point_shown_worn(host, object_id, &point) {
+                        '1'
+                    } else {
+                        '0'
+                    });
+                }
+                (bits, CmdRet::Success)
+            } else if points.iter().any(|p| p == &cmd.option) {
+                (
+                    if self.point_shown_worn(host, object_id, &cmd.option) {
+                        "1".into()
+                    } else {
+                        "0".into()
+                    },
+                    CmdRet::Success,
+                )
+            } else {
+                (String::new(), CmdRet::FailedOption)
+            }
+        } else if cmd.option.is_empty() {
+            (
+                wearable_layers()
+                    .iter()
+                    .map(|layer| {
+                        if self.layer_shown_worn(host, object_id, layer) {
+                            '1'
+                        } else {
+                            '0'
+                        }
+                    })
+                    .collect(),
+                CmdRet::Success,
+            )
+        } else if wearable_layers().contains(&cmd.option.as_str()) {
+            (
+                if self.layer_shown_worn(host, object_id, &cmd.option) {
+                    "1"
+                } else {
+                    "0"
+                }
+                .into(),
+                CmdRet::Success,
+            )
+        } else {
+            (String::new(), CmdRet::FailedOption)
+        }
     }
 
     fn status_for(&self, object_id: &str, option: &str) -> String {
@@ -2019,6 +2333,16 @@ fn validate_option(entry: &DictEntry, option: &str, param_type: ParamType) -> Re
             }
         }
         OptionKind::Notify => parse_notify(option).map(|_| ()),
+        OptionKind::Folder
+            if option.is_empty()
+                && matches!(
+                    param_type,
+                    ParamType::Force | ParamType::Add | ParamType::Remove | ParamType::Reply
+                )
+                && matches!(entry.canonical, "findfolder" | "findfolders" | "attach" | "attachall" | "attachover" | "attachallover" | "attachthis" | "attachallthis" | "attachthisover" | "attachallthisover" | "detachall" | "detachthis" | "detachallthis") =>
+        {
+            Err(CmdRet::FailedOption)
+        }
         OptionKind::Folder if option.is_empty() && matches!(param_type, ParamType::Force | ParamType::Add | ParamType::Remove) => {
             Err(CmdRet::FailedOption)
         }
@@ -2039,11 +2363,21 @@ fn find_folder_clone(folder: &crate::host::Folder, path: &str) -> Option<crate::
 }
 
 fn wear_code<H: Host>(host: &H, folder: &crate::host::Folder) -> String {
-    let direct = folder_wear_digit(host, &folder.items);
+    let mut direct_items = folder.items.clone();
+    for child in &folder.children {
+        if child.folded {
+            direct_items.extend(child.items.clone());
+        }
+    }
+    let direct = folder_wear_digit(host, &direct_items);
     let nested = {
         let mut items = Vec::new();
         fn collect(folder: &crate::host::Folder, items: &mut Vec<crate::host::WornItem>) {
             for child in &folder.children {
+                if child.folded {
+                    collect(child, items);
+                    continue;
+                }
                 items.extend(child.items.clone());
                 collect(child, items);
             }
@@ -2215,14 +2549,8 @@ impl Engine {
         true
     }
 
-    pub fn can_send_im(&self, recipient: &str) -> bool {
-        if self.has("sendimto") && self.is_exception("sendimto", recipient) {
-            return false;
-        }
-        if self.has("sendim") && !self.is_exception("sendim", recipient) {
-            return false;
-        }
-        true
+    pub fn can_send_im<H: Host>(&self, host: &H, recipient: &str) -> bool {
+        self.can_send_im_now(host, recipient)
     }
 
     pub fn can_send_im_now<H: Host>(&self, host: &H, recipient: &str) -> bool {
@@ -2369,6 +2697,10 @@ impl Engine {
         !self.has("unsit") || !host.is_sitting()
     }
 
+    fn can_stand_except<H: Host>(&self, host: &H, object_id: &str) -> bool {
+        !self.has_except("unsit", object_id) || !host.is_sitting()
+    }
+
     pub fn can_sit_now<H: Host>(&self, host: &H) -> bool {
         self.can_sit_object(host, None)
     }
@@ -2445,8 +2777,8 @@ impl Engine {
         true
     }
 
-    pub fn can_accept_tp_offer(&self, sender: &str) -> bool {
-        (!self.has("tplure") || self.is_exception("tplure", sender)) && !self.has("unsit")
+    pub fn can_accept_tp_offer<H: Host>(&self, host: &H, sender: &str) -> bool {
+        (!self.has("tplure") || self.is_exception("tplure", sender)) && self.can_stand(host)
     }
 
     pub fn can_accept_tp_request(&self, sender: &str) -> bool {
@@ -2525,6 +2857,13 @@ impl Engine {
         !self.has("setcam") || self.object_has(object_id, "setcam")
     }
 
+    pub fn can_change_camera_preset(&self, object_id: &str) -> bool {
+        self.can_change_camera_fov(object_id)
+            && !self.has("setcam_eyeoffset")
+            && !self.has("setcam_eyeoffsetscale")
+            && !self.has("setcam_focusoffset")
+    }
+
     pub fn can_change_to_mouselook(&self) -> bool {
         let mouselook_blocked = if self.has("setcam") {
             self.exclusive
@@ -2569,8 +2908,8 @@ impl Engine {
         self.settings.enable_temp_attach
     }
 
-    pub fn can_login_last_location(&self) -> bool {
-        self.settings.login_last_location && !self.has("tploc") && !self.has("unsit")
+    pub fn can_login_last_location<H: Host>(&self, host: &H) -> bool {
+        self.has("tploc") || !self.can_stand(host)
     }
 
     pub fn can_view_note(&self) -> bool {
@@ -2586,11 +2925,27 @@ impl Engine {
     }
 
     pub fn can_highlight_transparent(&self) -> bool {
-        !self.has("edit") && !self.has("viewtransparent")
+        !self.has("edit") && !self.has("showloc")
     }
 
-    pub fn can_view_wireframe(&self) -> bool {
-        !self.has("viewwireframe")
+    pub fn can_view_transparent(&self) -> bool {
+        !self.has("viewtransparent")
+    }
+
+    pub fn can_view_wireframe<H: Host>(&self, host: &H) -> bool {
+        !self.has("viewwireframe") && !self.has_locked_hud(host)
+    }
+
+    fn has_locked_hud<H: Host>(&self, host: &H) -> bool {
+        host.attachment_points().into_iter().any(|point| {
+            host.attachment_is_hud(&point)
+                && host.worn_on_point(&point).iter().any(|item| {
+                    item.object_id
+                        .as_deref()
+                        .map(|id| !self.locks.can_detach_object(id, Some(&point)))
+                        .unwrap_or_else(|| !self.locks.can_detach_point(&point))
+                })
+        })
     }
 
     pub fn can_change_group(&self, object_id: &str) -> bool {
@@ -2683,32 +3038,116 @@ impl Engine {
         self.locks.folder_allows(folder, false, shared)
     }
 
+    pub fn redir_chat_channels(&self) -> Vec<i32> {
+        self.redir_channels("redirchat")
+    }
+
+    pub fn redir_emote_channels(&self) -> Vec<i32> {
+        self.redir_channels("rediremote")
+    }
+
     pub fn redir_chat_channel(&self) -> Option<i32> {
-        self.objects.values().find_map(|obj| {
-            obj.commands.iter().find_map(|cmd| {
-                if cmd.canonical == "redirchat" {
-                    cmd.option.parse().ok()
-                } else {
-                    None
-                }
-            })
-        })
+        self.redir_chat_channels().into_iter().next()
     }
 
     pub fn redir_emote_channel(&self) -> Option<i32> {
-        self.objects.values().find_map(|obj| {
-            obj.commands.iter().find_map(|cmd| {
-                if cmd.canonical == "rediremote" {
-                    cmd.option.parse().ok()
-                } else {
-                    None
+        self.redir_emote_channels().into_iter().next()
+    }
+
+    fn redir_channels(&self, behaviour: &str) -> Vec<i32> {
+        let mut channels = Vec::new();
+        for obj in self.objects.values() {
+            for cmd in &obj.commands {
+                if cmd.canonical == behaviour {
+                    if let Ok(channel) = cmd.option.parse::<i32>() {
+                        if self.can_send_channel(channel) && !channels.contains(&channel) {
+                            channels.push(channel);
+                        }
+                    }
                 }
-            })
-        })
+            }
+        }
+        channels
     }
 
     fn is_channel_exception(&self, behaviour: &str, channel: i32) -> bool {
         let text = channel.to_string();
         self.is_exception(behaviour, &text)
+    }
+
+    pub fn notify_wear<H: Host>(&self, host: &mut H, layer: &str, allowed: bool) {
+        self.emit_wear_notify(
+            host,
+            &format!(
+                "worn {} {layer}",
+                if allowed { "legally" } else { "illegally" }
+            ),
+        );
+    }
+
+    pub fn notify_takeoff<H: Host>(&self, host: &mut H, layer: &str, allowed: bool) {
+        self.emit_wear_notify(
+            host,
+            &format!(
+                "unworn {} {layer}",
+                if allowed { "legally" } else { "illegally" }
+            ),
+        );
+    }
+
+    pub fn notify_attach<H: Host>(&self, host: &mut H, point: &str, allowed: bool) {
+        self.emit_wear_notify(
+            host,
+            &format!(
+                "attached {} {point}",
+                if allowed { "legally" } else { "illegally" }
+            ),
+        );
+    }
+
+    pub fn notify_detach<H: Host>(&self, host: &mut H, point: &str, allowed: bool) {
+        self.emit_wear_notify(
+            host,
+            &format!(
+                "detached {} {point}",
+                if allowed { "legally" } else { "illegally" }
+            ),
+        );
+    }
+
+    pub fn notify_sit<H: Host>(&self, host: &mut H, object_id: Option<&str>, allowed: bool) {
+        let text = match object_id {
+            Some(id) => format!(
+                "sat object {id} {}",
+                if allowed { "legally" } else { "illegally" }
+            ),
+            None => format!(
+                "sat ground {}",
+                if allowed { "legally" } else { "illegally" }
+            ),
+        };
+        self.emit_wear_notify(host, &text);
+    }
+
+    pub fn notify_stand<H: Host>(&self, host: &mut H, object_id: Option<&str>, allowed: bool) {
+        let text = match object_id {
+            Some(id) => format!(
+                "unsat object {id} {}",
+                if allowed { "legally" } else { "illegally" }
+            ),
+            None => format!(
+                "unsat ground {}",
+                if allowed { "legally" } else { "illegally" }
+            ),
+        };
+        self.emit_wear_notify(host, &text);
+    }
+
+    fn emit_wear_notify<H: Host>(&self, host: &mut H, text: &str) {
+        for listen in &self.notify {
+            if listen.filter.is_empty() || text.to_ascii_lowercase().contains(&listen.filter) {
+                host.send_notify(listen.channel, &format!("/{text}"));
+            }
+        }
     }
 }

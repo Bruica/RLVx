@@ -10,23 +10,23 @@ use crate::types::{Command, ParamType};
 
 /// Split an OwnerSay payload into command strings.
 ///
-/// A leading `@` marks the whole message as commands. Later pieces must not
-/// repeat `@`. Pieces without a leading `@` on a non-command line are ignored.
+/// Firestorm requires a leading `@`, length greater than 3, lowercases the
+/// payload, and splits on commas without trimming tokens.
 pub fn split_ownersay(message: &str) -> Vec<String> {
-    let trimmed = message.trim();
-    if !trimmed.starts_with('@') {
+    if message.len() <= 3 || !message.starts_with('@') {
         return Vec::new();
     }
-    trimmed[1..]
+    message[1..]
+        .to_ascii_lowercase()
         .split(',')
-        .map(|part| part.trim().to_string())
         .filter(|part| !part.is_empty())
+        .map(|part| part.to_string())
         .collect()
 }
 
 /// Parse one command body. The leading `@` is optional here.
 pub fn parse_command(input: &str) -> Result<Command, crate::types::CmdRet> {
-    let mut text = input.trim().to_string();
+    let mut text = input.to_string();
     if let Some(stripped) = text.strip_prefix('@') {
         text = stripped.to_string();
     }
@@ -34,8 +34,8 @@ pub fn parse_command(input: &str) -> Result<Command, crate::types::CmdRet> {
 
     let idx_param = text.find('=');
     let idx_option = match idx_param {
-        Some(param) => text.find(':').filter(|opt| *opt < param),
-        None => text.find(':'),
+        Some(param) if param > 0 => text.find(':').filter(|opt| *opt < param),
+        _ => None,
     };
 
     if idx_option == Some(0) || idx_param == Some(0) {
@@ -52,14 +52,8 @@ pub fn parse_command(input: &str) -> Result<Command, crate::types::CmdRet> {
     let mut param = String::new();
 
     if idx_param.is_none() || idx_param == Some(text.len() - 1) {
-        if behaviour == "clear" && (idx_option.is_none() || idx_param.is_some()) {
-            if let (Some(opt), Some(eq)) = (idx_option, idx_param) {
-                if opt + 1 < eq {
-                    option = text[opt + 1..eq].to_string();
-                }
-            } else if let Some(opt) = idx_option {
-                option = text[opt + 1..].to_string();
-            }
+        // Firestorm accepts @clear with no '=', and @clear= with an empty param.
+        if behaviour == "clear" {
             if let Some(eq) = idx_param {
                 param = text[eq + 1..].to_string();
             }

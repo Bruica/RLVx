@@ -17,6 +17,8 @@ pub struct FakeHost {
     pub replies: Vec<(i32, String)>,
     pub notifies: Vec<(i32, String)>,
     pub ims: Vec<(String, String)>,
+    pub busy_ims: Vec<(String, String)>,
+    pub open_sessions: HashSet<String>,
     pub actions: Vec<String>,
     pub sitting_on: Option<String>,
     pub sitting_ground: bool,
@@ -48,6 +50,8 @@ pub struct FakeHost {
     pub temp_attachments: HashSet<String>,
     pub object_names: HashMap<String, String>,
     pub seat_roots: HashMap<String, String>,
+    pub groups: Vec<(String, String)>,
+    pub group_role: String,
 }
 
 impl FakeHost {
@@ -79,6 +83,7 @@ impl FakeHost {
                     name: "Outfit".into(),
                     children: vec![],
                     items: vec![shirt.clone()],
+                    folded: false,
                 },
                 Folder {
                     name: "Cuffs".into(),
@@ -86,21 +91,26 @@ impl FakeHost {
                         name: ".(chest)".into(),
                         children: vec![],
                         items: vec![cuff.clone()],
+                        folded: true,
                     }],
                     items: vec![],
+                    folded: false,
                 },
                 Folder {
                     name: ".secret".into(),
                     children: vec![],
                     items: vec![],
+                    folded: false,
                 },
                 Folder {
                     name: "~inbox".into(),
                     children: vec![],
                     items: vec![],
+                    folded: false,
                 },
             ],
             items: vec![],
+            folded: false,
         };
         let mut debug = HashMap::new();
         debug.insert("avatarsex".into(), "0".into());
@@ -119,6 +129,8 @@ impl FakeHost {
             replies: Vec::new(),
             notifies: Vec::new(),
             ims: Vec::new(),
+            busy_ims: Vec::new(),
+            open_sessions: HashSet::new(),
             actions: Vec::new(),
             sitting_on: None,
             sitting_ground: false,
@@ -160,6 +172,11 @@ impl FakeHost {
                 ("object-b".into(), "World Object".into()),
             ]),
             seat_roots: HashMap::new(),
+            groups: vec![(
+                "11111111-2222-3333-4444-555555555555".into(),
+                "Test Group".into(),
+            )],
+            group_role: String::new(),
         }
     }
 
@@ -265,6 +282,16 @@ impl Host for FakeHost {
     fn send_im(&mut self, avatar_id: &str, text: &str) {
         self.ims.push((avatar_id.to_string(), text.to_string()));
     }
+    fn send_busy_im(&mut self, avatar_id: &str, text: &str) {
+        self.busy_ims.push((avatar_id.to_string(), text.to_string()));
+    }
+    fn end_im_session(&mut self, avatar_id: &str) {
+        self.open_sessions.remove(avatar_id);
+        self.actions.push(format!("endim:{avatar_id}"));
+    }
+    fn has_open_session(&self, id: &str) -> bool {
+        self.open_sessions.contains(id)
+    }
     fn sit_target_exists(&self, target: &str) -> bool {
         self.objects.contains(target)
     }
@@ -328,6 +355,33 @@ impl Host for FakeHost {
         };
         self.actions.push(format!("setgroup:{}", self.group));
         true
+    }
+    fn set_group_role(&mut self, group: &str, role: &str) -> bool {
+        if !self.set_group(group) {
+            return false;
+        }
+        self.group_role = role.to_string();
+        self.actions.push(format!("setgrouprole:{role}"));
+        true
+    }
+    fn groups(&self) -> Vec<(String, String)> {
+        self.groups.clone()
+    }
+    fn object_exists(&self, object_id: &str) -> bool {
+        self.objects.contains(object_id) || object_id == self.console_id || object_id == self.agent_id
+    }
+    fn overlay_exists(&self, object_id: &str) -> bool {
+        self.overlays.contains_key(object_id)
+    }
+    fn overlay_tween(&mut self, object_id: &str, alpha: Option<&str>, tint: Option<&str>, duration: f32) {
+        if let Some(alpha) = alpha {
+            self.overlay_set(object_id, "alpha", Some(alpha));
+        }
+        if let Some(tint) = tint {
+            self.overlay_set(object_id, "tint", Some(tint));
+        }
+        self.actions
+            .push(format!("overlaytween:{object_id}:{duration}"));
     }
     fn attachment_points(&self) -> Vec<String> {
         vec!["chest".into(), "skull".into(), "left hand".into()]

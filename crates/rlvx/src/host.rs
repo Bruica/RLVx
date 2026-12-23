@@ -45,6 +45,8 @@ pub struct Folder {
     pub name: String,
     pub children: Vec<Folder>,
     pub items: Vec<WornItem>,
+    /// Folded point folders such as `.(chest)` count as part of the parent for `@getinvworn`.
+    pub folded: bool,
 }
 
 /// Host callbacks used by the RLVx engine.
@@ -62,12 +64,18 @@ pub trait Host {
     fn send_reply(&mut self, channel: i32, text: &str);
     fn send_notify(&mut self, channel: i32, text: &str);
     fn send_im(&mut self, avatar_id: &str, text: &str);
+    /// Busy auto-response IM. Firestorm uses this for deny, `@stopim`, and IM `@version`.
+    fn send_busy_im(&mut self, avatar_id: &str, text: &str);
+    /// Close the open P2P IM with this avatar. Used by `@stopim`.
+    fn end_im_session(&mut self, avatar_id: &str);
 
     fn sit_target_exists(&self, target: &str) -> bool;
     fn sit(&mut self, target: &str);
     fn sit_ground(&mut self);
     fn unsit(&mut self);
     fn sitting_on(&self) -> Option<String>;
+    /// True for an object sit and for a ground sit.
+    fn is_sitting(&self) -> bool;
 
     fn set_flying(&mut self, flying: bool);
     fn is_flying(&self) -> bool;
@@ -81,6 +89,14 @@ pub trait Host {
 
     fn active_group(&self) -> String;
     fn set_group(&mut self, group: &str) -> bool;
+    fn set_group_role(&mut self, group: &str, role: &str) -> bool {
+        let _ = role;
+        self.set_group(group)
+    }
+    /// Group UUID and name pairs the agent belongs to.
+    fn groups(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
 
     fn attachment_points(&self) -> Vec<String>;
     fn worn_on_point(&self, point: &str) -> Vec<WornItem>;
@@ -112,6 +128,18 @@ pub trait Host {
     fn overlay_create(&mut self, object_id: &str);
     fn overlay_remove(&mut self, object_id: &str);
     fn overlay_set(&mut self, object_id: &str, key: &str, value: Option<&str>);
+    fn overlay_exists(&self, _object_id: &str) -> bool {
+        false
+    }
+    fn overlay_tween(&mut self, object_id: &str, alpha: Option<&str>, tint: Option<&str>, duration: f32) {
+        let _ = duration;
+        if let Some(alpha) = alpha {
+            self.overlay_set(object_id, "alpha", Some(alpha));
+        }
+        if let Some(tint) = tint {
+            self.overlay_set(object_id, "tint", Some(tint));
+        }
+    }
     fn sphere_create(&mut self, object_id: &str) -> bool;
     fn sphere_remove(&mut self, object_id: &str);
     fn sphere_set(&mut self, object_id: &str, key: &str, value: Option<&str>);
@@ -125,9 +153,6 @@ pub trait Host {
 
     fn settings(&self) -> Settings {
         Settings::default()
-    }
-    fn is_sitting(&self) -> bool {
-        self.sitting_on().is_some()
     }
     fn object_root(&self, object_id: &str) -> String {
         object_id.to_string()
@@ -186,6 +211,27 @@ pub trait Host {
     }
     fn lookup_name(&self, _id: &str) -> Option<String> {
         None
+    }
+    /// True when the issuer object is still in the world or worn.
+    fn object_exists(&self, _object_id: &str) -> bool {
+        true
+    }
+    fn attachment_group(&self, point: &str) -> Option<&'static str> {
+        match point.to_ascii_lowercase().as_str() {
+            "skull" | "eye" | "left ear" | "right ear" | "nose" | "mouth" | "neck" | "jaw" => {
+                Some("head")
+            }
+            "chest" | "left pec" | "right pec" | "belly" | "pelvis" | "spine" | "left wing"
+            | "right wing" | "tail base" | "tail tip" | "avatar center" => Some("torso"),
+            "left shoulder" | "right shoulder" | "left hand" | "right hand" | "left arm"
+            | "right arm" | "left hind foot" | "right hind foot" => Some("arms"),
+            "left foot" | "right foot" | "left leg" | "right leg" => Some("legs"),
+            point if point.contains("hud") => Some("hud"),
+            _ => None,
+        }
+    }
+    fn attachment_is_hud(&self, point: &str) -> bool {
+        self.attachment_group(point) == Some("hud")
     }
 }
 

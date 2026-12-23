@@ -26,6 +26,7 @@ pub enum CmdRet {
     FailedNoBehaviour,
     FailedUnheldBehaviour,
     FailedNoSharedRoot,
+    FailedThrottled,
 }
 
 impl CmdRet {
@@ -129,6 +130,11 @@ pub const IM_STOP_ENDSESSION: &str = "*** Session has been ended for the other p
 pub const SIM_ACCESS_PG: u8 = 13;
 pub const SIM_ACCESS_MATURE: u8 = 21;
 pub const SIM_ACCESS_ADULT: u8 = 42;
+pub const BLOCKED_NAME_TTL_SECS: f64 = 300.0;
+pub const MIN_HOVER_Z: f32 = -2.0;
+pub const MAX_HOVER_Z: f32 = 2.0;
+pub const SETGROUP_THROTTLE_SECS: f64 = 60.0;
+pub const ISSUER_LOOKUP_MISS_LIMIT: u8 = 20;
 
 pub fn version_num(compat: bool) -> String {
     let (maj, min, patch) = if compat { RLV_VERSION_COMPAT } else { RLV_VERSION };

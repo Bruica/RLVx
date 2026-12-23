@@ -20,12 +20,14 @@ The rules a viewer would otherwise have to reinvent are in the engine now. That 
 
 Folder locks and folder force commands fail when the shared folder is missing. @list and @except can wait for consent instead of denying on the first call. Force wear flushes before attachment and wearable lock changes, and object-context wear can come back delayed until inventory is ready. Touch and sit queries can take a click offset. Wear replace, touchthis click ignore, give-to-#RLV, and hide locked inventory now change the answers a viewer asks for.
 
-Temp attachments are ignored when that setting is off. A refused experience attach is blocked by object name, then by UUID once the temp attach rezzes, and any rules it already set are cleared. IM @list uses the Firestorm dump and strings. Channel replies truncate at 1023 bytes. filter_chat follows the Firestorm sendchat rules. @sitground while seated waits for the stand. Forced detach skips nostrip. @getsitid returns the seat root. Named queries cover alwaysrun, temprun, showself, and showselfhead.
+Temp attachments are ignored when that setting is off. Default settings already block the Firestorm experience UUID bfe25fb4-222c-11e5-85a2-fa4c4ccaa202. A refused experience attach stores the object name. Commands from that object still run until the UUID is known. After the temp attach rezzes, the library blocks that UUID and clears any rules it already set. Unresolved names expire after 300 seconds. IM @list uses the Firestorm dump, object UUID order, and strings. Deny, @stopim, and IM @version go out as busy IMs. Allowed @list and @except go out as normal IMs. @stopim also ends an open P2P session. Channel replies truncate at 1023 bytes. filter_chat follows the Firestorm sendchat rules. @sitground while seated waits for the stand. Forced detach uses the attachment object id and skips nostrip. is_sitting is required on Host. @getsitid returns the seat root. Named queries cover alwaysrun, temprun, showself, and showselfhead.
+
+OwnerSay now follows Firestorm intake: no trim, length greater than 3, and a delayed command does not stop the rest of the comma list. @clear filters on the param. @getcommand defaults to semicolon. Missing issuers are cleared from on_gc. Force detach and remoutfit accept the empty, group, and UUID forms. Inventory replies, wear prefixes, setgroup throttle, camera preset locks, overlay tween, hover clamp, and notify wear or sit strings follow Firestorm.
 
 ## Tests
 
-cargo test is green. 26 tests.
+cargo test is green. 27 tests.
 
 ## Still left
 
-The viewer still has to do viewer work. Aurora can depend on the crate once it implements Host, including pending IM consent, click offset, queued wear flush, temp attach intake, experience allow and block, filter_chat, and on_stand for pending ground sit. Firestorm would need a C ABI if it is going to call this library. After a viewer is wired, we still need a live side by side check against Firestorm.
+The viewer still has to do viewer work. Aurora can depend on the crate once it implements Host, including pending IM consent, click offset, queued wear flush, temp attach intake, experience allow and block, busy IM and session close, filter_chat, and on_stand for pending ground sit. AttachmentResources lookup stays on the viewer. Firestorm would need a C ABI if it is going to call this library. After a viewer is wired, we still need a live side by side check against Firestorm.

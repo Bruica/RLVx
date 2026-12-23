@@ -186,7 +186,7 @@ fn force_inventory_camera_env_overlay() {
     engine.process_owner_say(&mut host, "object-a", "@setgroup:Test Group=force");
     assert_eq!(
         engine.process_one(&mut host, "object-a", "setgroup:Test Group=force", true),
-        CmdRet::FailedDisabled
+        CmdRet::FailedThrottled
     );
     engine.process_owner_say(&mut host, "object-a", "@setrot:1.57=force");
     engine.process_owner_say(&mut host, "object-a", "@setcam_avdist:1.5=n");
@@ -268,7 +268,10 @@ impl StrictFlag for rlvx::dictionary::DictEntry {
 
 fn sample_for(name: &str, param_type: ParamType, option: rlvx::types::OptionKind) -> String {
     match param_type {
-        ParamType::Reply => format!("{name}=1234"),
+        ParamType::Reply => match name {
+            "findfolder" | "findfolders" => format!("{name}:Cuffs=1234"),
+            _ => format!("{name}=1234"),
+        },
         ParamType::Force => match name {
             "fly" => "fly=force".into(),
             "unsit" | "sitground" | "detachme" => format!("{name}=force"),
@@ -322,7 +325,8 @@ fn retained_blocked_and_im_queries() {
         CmdRet::FailedBlocked
     );
     assert!(engine.process_im_query(&mut host, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "@version"));
-    assert!(host.ims.iter().any(|(_, text)| text.contains("RestrainedLove")));
+    assert!(host.busy_ims.iter().any(|(_, text)| text.contains("RestrainedLove")));
+    assert!(host.ims.is_empty());
 }
 
 #[test]
@@ -359,7 +363,7 @@ fn plan_edge_cases() {
     engine.process_owner_say(&mut host, "object-a", "@setgroup:Test Group=force");
     assert_eq!(
         engine.process_one(&mut host, "object-a", "setgroup:none=force", true),
-        CmdRet::FailedDisabled
+        CmdRet::FailedThrottled
     );
     engine.process_owner_say(&mut host, "object-a", "@clear");
     for command in [
@@ -590,9 +594,10 @@ fn im_list_can_wait_for_consent() {
         false
     ));
     assert_eq!(
-        host.ims.last().unwrap().1,
+        host.busy_ims.last().unwrap().1,
         rlvx::IM_LIST_DENY
     );
+    assert!(host.ims.is_empty());
 }
 
 #[test]
@@ -665,14 +670,18 @@ fn temp_attach_and_experience_block() {
     host.object_names
         .insert("temp-exp".into(), "Blocked Toy".into());
     host.temp_attachments.insert("temp-exp".into());
-    engine.on_experience_attach("exp-bad", rlvx::types::SIM_ACCESS_ADULT, "Blocked Toy");
+    engine.on_experience_attach(&host, "exp-bad", rlvx::types::SIM_ACCESS_ADULT, "Blocked Toy");
+    assert!(engine.has_unresolved_blocked_object(&host));
     assert_eq!(
         engine.process_one(&mut host, "temp-exp", "sit=n", true),
-        CmdRet::FailedBlocked
+        CmdRet::Success
     );
     engine.process_owner_say(&mut host, "temp-exp", "@fly=n");
+    assert!(!engine.can_fly());
     engine.on_attach(&mut host, "temp-exp");
+    assert!(engine.can_sit());
     assert!(engine.can_fly());
+    assert!(!engine.has_unresolved_blocked_object(&host));
     assert_eq!(
         engine.process_one(&mut host, "temp-exp", "jump=n", true),
         CmdRet::FailedBlocked
@@ -682,6 +691,25 @@ fn temp_attach_and_experience_block() {
         engine.process_one(&mut host, "temp-exp", "jump=n", true),
         CmdRet::Success
     );
+
+    let (mut engine, mut host) = setup();
+    engine.on_experience_attach(
+        &host,
+        rlvx::DEFAULT_BLOCKED_EXPERIENCE,
+        rlvx::types::SIM_ACCESS_ADULT,
+        "Default Block",
+    );
+    assert!(engine.has_unresolved_blocked_object(&host));
+    host.now = 299.0;
+    engine.on_gc(&mut host);
+    assert!(engine.has_unresolved_blocked_object(&host));
+    host.now = 300.0;
+    engine.on_gc(&mut host);
+    assert!(!engine.has_unresolved_blocked_object(&host));
+    assert!(!engine.is_allowed_experience(
+        rlvx::DEFAULT_BLOCKED_EXPERIENCE,
+        rlvx::types::SIM_ACCESS_ADULT
+    ));
 }
 
 #[test]
@@ -692,8 +720,11 @@ fn im_strings_list_dump_and_reply_truncation() {
         "object-a",
         "@sit=n,@recvchat:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb=n",
     );
+    engine.process_owner_say(&mut host, "object-b", "@fly=n");
     host.ims.clear();
+    host.busy_ims.clear();
     assert!(engine.process_im_query(&mut host, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "@list"));
+    assert!(host.busy_ims.is_empty());
     let list = host
         .ims
         .iter()
@@ -705,6 +736,9 @@ fn im_strings_list_dump_and_reply_truncation() {
     assert!(list.contains(" -> sit"));
     assert!(!list.contains("recvchat:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"));
     assert!(list.contains(rlvx::IM_LIST_SUFFIX));
+    let cuff_at = list.find("Cuff Object:").unwrap();
+    let world_at = list.find("World Object:").unwrap();
+    assert!(cuff_at < world_at);
 
     host.ims.clear();
     assert!(engine.process_im_query(&mut host, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "@except"));
@@ -720,17 +754,26 @@ fn im_strings_list_dump_and_reply_truncation() {
 
     host.im_consent = ImQueryConsent::Deny;
     host.ims.clear();
+    host.busy_ims.clear();
     assert!(engine.process_im_query(&mut host, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "@list"));
-    assert_eq!(host.ims.last().unwrap().1, rlvx::IM_LIST_DENY);
+    assert_eq!(host.busy_ims.last().unwrap().1, rlvx::IM_LIST_DENY);
+    assert!(host.ims.is_empty());
 
-    host.ims.clear();
+    host.busy_ims.clear();
     engine.process_owner_say(&mut host, "object-a", "@startim=n");
+    host.open_sessions
+        .insert("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb".into());
     assert!(engine.process_im_query(&mut host, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "@stopim"));
-    assert_eq!(host.ims.last().unwrap().1, rlvx::IM_STOP_ENDSESSION);
+    assert_eq!(host.busy_ims.last().unwrap().1, rlvx::IM_STOP_ENDSESSION);
+    assert!(host
+        .actions
+        .iter()
+        .any(|action| action == "endim:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"));
+    assert!(!host.has_open_session("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"));
     engine.process_owner_say(&mut host, "object-a", "@startim=y");
-    host.ims.clear();
+    host.busy_ims.clear();
     assert!(engine.process_im_query(&mut host, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "@stopim"));
-    assert_eq!(host.ims.last().unwrap().1, rlvx::IM_STOP_NOSESSION);
+    assert_eq!(host.busy_ims.last().unwrap().1, rlvx::IM_STOP_NOSESSION);
 
     engine.process_owner_say(&mut host, "object-a", "@getcommand=1234");
     let truncated = host.last_reply().unwrap();
@@ -823,8 +866,31 @@ fn pending_ground_sit_nostrip_detach_and_getsitid_root() {
         CmdRet::FailedOption
     );
 
+    host.worn.push(rlvx::WornItem {
+        id: "33333333-3333-3333-3333-333333333333".into(),
+        name: "Loose Chest".into(),
+        folder: "Cuffs".into(),
+        point: Some("chest".into()),
+        layer: None,
+        nostrip: false,
+        shared: true,
+        object_id: None,
+    });
+    host.worn.push(rlvx::WornItem {
+        id: "44444444-4444-4444-4444-444444444444".into(),
+        name: "Keyed Chest".into(),
+        folder: "Cuffs".into(),
+        point: Some("chest".into()),
+        layer: None,
+        nostrip: false,
+        shared: true,
+        object_id: Some("object-c".into()),
+    });
     engine.process_owner_say(&mut host, "object-a", "@detach:chest=force");
     assert!(host.worn.iter().any(|item| item.name == "Cuff"));
+    assert!(host.worn.iter().any(|item| item.name == "Loose Chest"));
+    assert!(!host.worn.iter().any(|item| item.name == "Keyed Chest"));
+    assert!(!host.actions.iter().any(|action| action == "detach:chest"));
     engine.process_owner_say(&mut host, "object-a", "@detachme=force");
     assert!(!host.worn.iter().any(|item| item.name == "Cuff"));
 }
@@ -845,4 +911,87 @@ fn named_movement_and_visibility_queries() {
     assert!(!engine.can_temprun());
     assert!(!engine.can_show_self());
     assert!(!engine.can_show_self_head());
+}
+
+#[test]
+fn firestorm_parity_intake_force_and_queries() {
+    let (mut engine, mut host) = setup();
+    assert!(engine
+        .process_owner_say(&mut host, "object-a", " @sit=n")
+        .is_empty());
+    assert!(engine.can_sit());
+    assert!(engine
+        .process_owner_say(&mut host, "object-a", "@a=n")
+        .iter()
+        .all(|ret| *ret == CmdRet::FailedParam));
+
+    engine.process_owner_say(&mut host, "object-a", "@sit=n,@fly=n");
+    engine.process_owner_say(&mut host, "object-a", "@clear=sit");
+    assert!(engine.can_sit());
+    assert!(!engine.can_fly());
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "clear:sit", true),
+        CmdRet::FailedSyntax
+    );
+
+    engine.process_owner_say(&mut host, "console", "@getcommand=0");
+    assert!(host.last_reply().unwrap().contains(';'));
+    assert!(!host.last_reply().unwrap().contains('/'));
+
+    engine.process_owner_say(&mut host, "object-a", "@unsit=n");
+    assert!(engine.can_accept_tp_offer(&host, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"));
+    host.sit("dddddddd-dddd-dddd-dddd-dddddddddddd");
+    assert!(!engine.can_accept_tp_offer(&host, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"));
+    host.unsit();
+
+    engine.process_owner_say(&mut host, "object-a", "@sit=n");
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "sitground=force", true),
+        CmdRet::Success
+    );
+    host.unsit();
+    engine.process_owner_say(&mut host, "object-a", "@unsit=y");
+    engine.process_owner_say(&mut host, "object-b", "@tploc=n");
+    assert_eq!(
+        engine.process_one(&mut host, "object-b", "tpto:128/128/25=force", true),
+        CmdRet::Success
+    );
+
+    engine.process_owner_say(&mut host, "object-a", "@redirchat:2222=n,@redirchat:3333=n");
+    assert_eq!(engine.redir_chat_channels(), vec![2222, 3333]);
+
+    engine.process_owner_say(&mut host, "object-a", "@showloc=n");
+    assert!(!engine.can_highlight_transparent());
+    engine.process_owner_say(&mut host, "object-a", "@showloc=y");
+    engine.process_owner_say(&mut host, "object-a", "@edit=n");
+    assert!(!engine.can_highlight_transparent());
+
+    engine.process_owner_say(&mut host, "object-a", "@getinvworn=1234");
+    let worn = host.last_reply().unwrap().to_string();
+    assert!(worn.starts_with('|'));
+    assert!(worn.contains(",Outfit|"));
+    assert!(!worn.contains("|Outfit,"));
+
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "findfolder=1234", true),
+        CmdRet::FailedOption
+    );
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "detach=force", true),
+        CmdRet::Success
+    );
+
+    engine.process_owner_say(&mut host, "object-a", "@adjustheight:500=force");
+    assert_eq!(host.hover_m, 2.0);
+
+    engine.process_owner_say(&mut host, "object-a", "@notify:2222=n");
+    engine.notify_sit(&mut host, None, true);
+    assert!(host
+        .notifies
+        .iter()
+        .any(|(_, text)| text == "/sat ground legally"));
+
+    host.objects.remove("object-b");
+    engine.on_gc(&mut host);
+    assert!(!engine.has("tploc"));
 }

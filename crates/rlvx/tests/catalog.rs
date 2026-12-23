@@ -53,7 +53,7 @@ fn getcommand_lists_dictionary_and_sec_names() {
     let mut engine = Engine::new(true);
     engine.process_owner_say(&mut host, "console", "@getcommand=0");
     let reply = host.last_reply().unwrap().to_string();
-    let names: Vec<&str> = reply.split('/').collect();
+    let names: Vec<&str> = reply.split(';').collect();
     for entry in firestorm_entries() {
         assert!(names.contains(&entry.name), "missing {}", entry.name);
         if entry.flags.contains(BhvrFlags::STRICT) {
@@ -72,12 +72,12 @@ fn getcommand_filters_and_separators() {
     let mut engine = Engine::new(true);
     engine.process_owner_say(&mut host, "object-a", "@getcommand:sit=1234");
     let sit = host.last_reply().unwrap().to_string();
-    assert!(sit.split('/').all(|name| name.contains("sit")));
+    assert!(sit.split(';').all(|name| name.contains("sit")));
 
     engine.process_owner_say(&mut host, "object-a", "@getcommand:;force=1234");
     let force = host.last_reply().unwrap().to_string();
     assert!(force.contains("unsit"));
-    assert!(!force.split('/').any(|name| name == "jump"));
+    assert!(!force.split(';').any(|name| name == "jump"));
 
     engine.process_owner_say(&mut host, "object-a", "@getcommand:;reply=1234");
     assert!(host.last_reply().unwrap().contains("version"));
@@ -103,7 +103,7 @@ fn experimental_off_hides_experimental_commands() {
     let mut engine = Engine::new(false);
     assert_eq!(
         engine.process_one(&mut host, "object-a", "allowidle=n", true),
-        CmdRet::FailedUnknown
+        CmdRet::FailedParam
     );
 }
 
@@ -135,7 +135,12 @@ fn unknown_and_classic_rlv_only_names_fail() {
         "addoutfitallthisoverorreplace:Cuffs=force",
     ] {
         let ret = engine.process_one(&mut host, "object-a", command, true);
-        assert_eq!(ret, CmdRet::FailedUnknown, "{command}");
+        let expect = if command.contains("=force") || command.contains("=1234") || command.contains("_sec=") {
+            CmdRet::FailedUnknown
+        } else {
+            CmdRet::FailedParam
+        };
+        assert_eq!(ret, expect, "{command}");
     }
     for name in RLV_ONLY_NAMES {
         assert!(!unique_names(&active_entries(true)).iter().any(|n| n == name));
