@@ -133,6 +133,10 @@ impl Engine {
             values.retain(|(id, _)| id != object_id);
         }
         self.modifiers.retain(|_, values| !values.is_empty());
+        for values in self.im_limits.values_mut() {
+            values.retain(|(id, _, _)| id != object_id);
+        }
+        self.im_limits.retain(|_, values| !values.is_empty());
     }
 
     pub fn experimental(&self) -> bool {
@@ -646,6 +650,9 @@ impl Engine {
                 return ret;
             }
         }
+        if let Err(ret) = validate_attach_or_wearable(host, entry.canonical, &cmd.option) {
+            return ret;
+        }
         if Self::flushes_pending_wear(entry.canonical) {
             host.flush_pending_wear();
         }
@@ -654,7 +661,7 @@ impl Engine {
             "sendchannel" | "sendchannel_except" | "sendim" | "recvim" | "startim" | "notify"
         );
         if !refcounted && self.object_has_exact(object_id, &cmd.behaviour, &cmd.option, strict) {
-            return CmdRet::FailedDuplicate;
+            return CmdRet::SuccessDuplicate;
         }
         if entry.canonical == "notify" {
             let (channel, filter) = match parse_notify(&cmd.option) {
@@ -727,7 +734,7 @@ impl Engine {
             })
         });
         if !held {
-            return CmdRet::FailedUnset;
+            return CmdRet::SuccessUnset;
         }
         if entry.canonical == "setenv" && self.settings.no_set_env {
             return CmdRet::FailedDisabled;
@@ -737,18 +744,21 @@ impl Engine {
                 return ret;
             }
         }
+        if let Err(ret) = validate_attach_or_wearable(host, entry.canonical, &cmd.option) {
+            return ret;
+        }
         if Self::flushes_pending_wear(entry.canonical) {
             host.flush_pending_wear();
         }
         let Some(obj) = self.objects.get_mut(object_id) else {
-            return CmdRet::FailedUnset;
+            return CmdRet::SuccessUnset;
         };
         let Some(idx) = obj.commands.iter().position(|held| {
             held.option == cmd.option
                 && held.strict == cmd.strict
                 && (held.behaviour == cmd.behaviour || held.canonical == entry.canonical)
         }) else {
-            return CmdRet::FailedUnset;
+            return CmdRet::SuccessUnset;
         };
         obj.commands.remove(idx);
         if obj.commands.is_empty() {
@@ -908,6 +918,10 @@ impl Engine {
                 if !self.can_change_camera_fov(object_id) {
                     return CmdRet::FailedLock;
                 }
+                let mut fov = fov;
+                if let Some((min, max)) = self.camera_fov_limits() {
+                    fov = fov.clamp(min, max);
+                }
                 host.set_camera_fov(fov);
                 CmdRet::Success
             }
@@ -961,6 +975,17 @@ impl Engine {
                     }
                     return CmdRet::Success;
                 }
+                if host
+                    .shared_root()
+                    .and_then(|root| find_folder_clone(&root, &cmd.option))
+                    .is_some()
+                {
+                    self.force_detach_folder(host, &cmd.option, false);
+                    return CmdRet::Success;
+                }
+                if !wearable_layers().contains(&cmd.option.as_str()) {
+                    return CmdRet::FailedOption;
+                }
                 if !self.locks.can_remove_layer(&cmd.option) {
                     return CmdRet::FailedLock;
                 }
@@ -978,37 +1003,67 @@ impl Engine {
         if Self::object_context_pending(host, object_id, canonical) {
             return CmdRet::SuccessDelayed;
         }
-        let mut replace = !canonical.contains("over") || canonical.contains("orreplace");
+        let replace = !canonical.contains("over") || canonical.contains("orreplace");
         let subtree = canonical.contains("all");
-        let path = match self.resolve_force_folder(host, object_id, cmd, canonical) {
-            Ok(path) => path,
+        let paths = match self.resolve_force_folders(host, object_id, cmd, canonical) {
+            Ok(paths) => paths,
             Err(ret) => return ret,
         };
-        if let Some(folder) = host.shared_root().and_then(|root| find_folder_clone(&root, &path)) {
-            if let Some(prefixed) = self.folder_wear_replace(&folder.name) {
-                replace = prefixed;
-            }
-        }
-        if !self.locks.folder_allows(&path, true, true) && !self.locks.folder_allows(&cmd.option, true, true) {
-            return CmdRet::FailedLock;
-        }
         if self.has("sharedwear") && self.settings.enable_shared_wear {
             return CmdRet::FailedLock;
         }
         if !self.settings.enable_shared_wear && canonical.contains("this") {
             return CmdRet::FailedDisabled;
         }
-        if !self.force_wear_allowed(host, &path, subtree, replace)
-            && !self.force_wear_allowed(host, &cmd.option, subtree, replace)
-        {
-            return CmdRet::FailedLock;
+        let mut wore = false;
+        for path in paths {
+            let mut folder_replace = replace;
+            if let Some(folder) = host.shared_root().and_then(|root| find_folder_clone(&root, &path)) {
+                if let Some(prefixed) = self.folder_wear_replace(&folder.name) {
+                    folder_replace = prefixed;
+                }
+            }
+            if !self.locks.folder_allows(&path, true, true) && !self.locks.folder_allows(&cmd.option, true, true) {
+                return CmdRet::FailedLock;
+            }
+            if !self.force_wear_allowed(host, &path, subtree, folder_replace) {
+                return CmdRet::FailedLock;
+            }
+            if self.wear_folder_with_prefixes(host, &path, folder_replace, subtree) {
+                wore = true;
+            }
         }
-        if !self.wear_folder_with_prefixes(host, &path, replace, subtree)
-            && !self.wear_folder_with_prefixes(host, &cmd.option, replace, subtree)
-        {
-            return CmdRet::FailedOption;
+        if wore {
+            CmdRet::Success
+        } else {
+            CmdRet::FailedOption
         }
-        CmdRet::Success
+    }
+
+    fn resolve_force_folders<H: Host>(
+        &self,
+        host: &H,
+        object_id: &str,
+        cmd: &Command,
+        canonical: &str,
+    ) -> Result<Vec<String>, CmdRet> {
+        if canonical.contains("this") {
+            let folders = host.object_folders(object_id);
+            if folders.is_empty() {
+                return Ok(vec![self.resolve_force_folder(host, object_id, cmd, canonical)?]);
+            }
+            let mut paths = Vec::new();
+            for folder in folders {
+                let path = format!("{folder}/{}", cmd.option);
+                if self.require_shared_folder(host, &path).is_ok() {
+                    paths.push(path);
+                } else {
+                    paths.push(self.resolve_force_folder(host, object_id, cmd, canonical)?);
+                }
+            }
+            return Ok(paths);
+        }
+        Ok(vec![self.resolve_force_folder(host, object_id, cmd, canonical)?])
     }
 
     fn wear_folder_with_prefixes<H: Host>(
@@ -1106,16 +1161,26 @@ impl Engine {
                 }
             }
         } else if is_uuid(&cmd.option) {
-            host.detach_object(&cmd.option);
-        } else {
-            let path = match self.resolve_force_folder(host, object_id, cmd, canonical) {
-                Ok(path) => path,
+            if let Some(item) = host
+                .worn_items()
+                .into_iter()
+                .find(|item| item.object_id.as_deref() == Some(cmd.option.as_str()))
+            {
+                self.force_detach_item(host, &item);
+            }
+        } else if canonical.contains("this") || host.shared_root().and_then(|root| find_folder_clone(&root, &cmd.option)).is_some() {
+            let paths = match self.resolve_force_folders(host, object_id, cmd, canonical) {
+                Ok(paths) => paths,
                 Err(ret) => return ret,
             };
-            if !self.locks.folder_allows(&path, false, true) && !self.locks.folder_allows(&cmd.option, false, true) {
-                return CmdRet::FailedLock;
+            for path in paths {
+                if !self.locks.folder_allows(&path, false, true) && !self.locks.folder_allows(&cmd.option, false, true) {
+                    return CmdRet::FailedLock;
+                }
+                self.force_detach_folder(host, &path, canonical.contains("all"));
             }
-            self.force_detach_folder(host, &path, canonical.contains("all"));
+        } else {
+            return CmdRet::FailedOption;
         }
         CmdRet::Success
     }
@@ -1401,9 +1466,13 @@ impl Engine {
                 (self.status_all(&filter, &sep), CmdRet::Success)
             }
             "getsitid" => (
-                host.sitting_on()
-                    .map(|id| host.object_root(&id))
-                    .unwrap_or_else(|| NULL_UUID.to_string()),
+                if !host.is_sitting() {
+                    NULL_UUID.to_string()
+                } else if let Some(seat) = host.sitting_on() {
+                    host.object_root(&seat)
+                } else {
+                    host.agent_id().to_string()
+                },
                 CmdRet::Success,
             ),
             "getgroup" => (host.active_group(), CmdRet::Success),
@@ -1428,11 +1497,9 @@ impl Engine {
             }
             "findfolders" if cmd.option.is_empty() => (String::new(), CmdRet::FailedOption),
             "findfolders" => (host.find_shared_path(&cmd.option, true).join(","), CmdRet::Success),
-            "getpath" | "getpathnew" => (
-                host.path_of_item(&cmd.option, entry.canonical == "getpathnew")
-                    .unwrap_or_default(),
-                CmdRet::Success,
-            ),
+            "getpath" | "getpathnew" => {
+                self.reply_getpath(host, object_id, &cmd.option, entry.canonical == "getpathnew")
+            }
             "getcam_fov" => (format!("{:.3}", host.camera_fov()), CmdRet::Success),
             "getcam_avdist" => (format!("{:.3}", host.camera_distance()), CmdRet::Success),
             "getcam_avdistmin" | "getcam_fovmin" | "getcam_avdistmax" | "getcam_fovmax" => {
@@ -1469,10 +1536,7 @@ impl Engine {
             "getoutfitnames" => (
                 wearable_layers()
                     .into_iter()
-                    .filter(|layer| {
-                        host.worn_layer(layer)
-                            && (!self.settings.hide_locked_layers || self.locks.can_remove_layer(layer))
-                    })
+                    .filter(|layer| host.worn_layer(layer))
                     .collect::<Vec<_>>()
                     .join(","),
                 CmdRet::Success,
@@ -1523,11 +1587,32 @@ impl Engine {
             return true;
         }
         host.worn_on_point(point).iter().any(|item| {
-            item.object_id
+            if item.nostrip {
+                return false;
+            }
+            let unlocked = item
+                .object_id
                 .as_deref()
-                .map(|id| self.locks.can_detach_object(id, Some(point)) || self.object_has(object_id, "detach"))
-                .unwrap_or_else(|| self.locks.can_detach_point(point))
-        }) || self.locks.can_detach_point(point)
+                .map(|id| self.can_force_detach_object(id, Some(point), object_id))
+                .unwrap_or_else(|| self.locks.can_detach_point(point));
+            unlocked
+                && self.can_unwear_item(
+                    &item.folder,
+                    item.layer.as_deref(),
+                    item.point.as_deref(),
+                    item.shared,
+                    item.nostrip,
+                )
+        })
+    }
+
+    fn can_force_detach_object(&self, object_id: &str, point: Option<&str>, issuer: &str) -> bool {
+        if let Some(holders) = self.locks.attach_objects.get(object_id) {
+            if holders.iter().any(|holder| holder != issuer) {
+                return false;
+            }
+        }
+        point.map(|p| self.locks.can_detach_point(p)).unwrap_or(true)
     }
 
     fn layer_shown_worn<H: Host>(&self, host: &H, object_id: &str, layer: &str) -> bool {
@@ -1636,14 +1721,47 @@ impl Engine {
             }
         };
         let mut reply = format!("|{}", wear_code(host, &folder));
-        for child in folder
-            .children
-            .iter()
-            .filter(|c| !c.folded && !c.name.starts_with('.'))
-        {
+        let mut nested = Vec::new();
+        collect_invworn_folders(&folder, &mut nested);
+        nested.sort_by(|a, b| {
+            let left = if a.id.is_empty() { &a.name } else { &a.id };
+            let right = if b.id.is_empty() { &b.name } else { &b.id };
+            left.cmp(right)
+        });
+        for child in nested {
             reply.push_str(&format!(",{}|{}", child.name, wear_code(host, child)));
         }
         (reply, CmdRet::Success)
+    }
+
+    fn reply_getpath<H: Host>(
+        &self,
+        host: &H,
+        object_id: &str,
+        option: &str,
+        newer: bool,
+    ) -> (String, CmdRet) {
+        let item_ids = match getpath_item_ids(host, object_id, option) {
+            Ok(ids) => ids,
+            Err(ret) => return (String::new(), ret),
+        };
+        let Some(root) = host.shared_root() else {
+            return (String::new(), CmdRet::Success);
+        };
+        let mut paths = Vec::new();
+        for id in item_ids {
+            if let Some(path) = shared_path_of_item(&root, host, &id) {
+                paths.push(path);
+            }
+        }
+        if paths.is_empty() {
+            return (String::new(), CmdRet::Success);
+        }
+        if newer {
+            (paths.join(","), CmdRet::Success)
+        } else {
+            (paths[0].clone(), CmdRet::Success)
+        }
     }
 
     fn reply_worn_query<H: Host>(
@@ -2311,11 +2429,14 @@ fn validate_option(entry: &DictEntry, option: &str, param_type: ParamType) -> Re
                 if parse_im_distance(option).is_none() && !is_uuid(option) {
                     return Err(CmdRet::FailedOption);
                 }
-            } else if matches!(
-                entry.canonical,
-                "addattach" | "detach" | "remattach" | "addoutfit" | "remoutfit"
-            ) {
-                // point or wearable names are accepted as-is
+            } else if matches!(entry.canonical, "addattach" | "detach" | "remattach") {
+                if !attach_point_or_group(option) && !is_uuid(option) {
+                    return Err(CmdRet::FailedOption);
+                }
+            } else if matches!(entry.canonical, "addoutfit" | "remoutfit") {
+                if !wearable_layers().contains(&option) {
+                    return Err(CmdRet::FailedOption);
+                }
             } else if !is_uuid(option) {
                 return Err(CmdRet::FailedOption);
             }
@@ -2353,13 +2474,177 @@ fn validate_option(entry: &DictEntry, option: &str, param_type: ParamType) -> Re
 fn find_folder_clone(folder: &crate::host::Folder, path: &str) -> Option<crate::host::Folder> {
     let mut current = folder.clone();
     for part in path.split('/').filter(|p| !p.is_empty()) {
-        let part_l = part.to_ascii_lowercase();
-        current = current.children.into_iter().find(|child| {
-            let name = child.name.to_ascii_lowercase();
-            name == part_l || (!child.name.starts_with('.') && name.contains(&part_l))
-        })?;
+        current = find_child_folder(&current, part)?.clone();
     }
     Some(current)
+}
+
+fn find_child_folder<'a>(folder: &'a crate::host::Folder, token: &str) -> Option<&'a crate::host::Folder> {
+    let token_l = token.to_ascii_lowercase();
+    if let Some(exact) = folder
+        .children
+        .iter()
+        .find(|child| child.name.eq_ignore_ascii_case(&token_l))
+    {
+        return Some(exact);
+    }
+    folder.children.iter().find(|child| {
+        !child.name.starts_with('.') && child.name.to_ascii_lowercase().contains(&token_l)
+    })
+}
+
+fn validate_attach_or_wearable<H: Host>(host: &H, canonical: &str, option: &str) -> Result<(), CmdRet> {
+    if option.is_empty() {
+        return Ok(());
+    }
+    if matches!(canonical, "addattach" | "detach" | "remattach") {
+        let point_ok = host
+            .attachment_points()
+            .iter()
+            .any(|point| point.eq_ignore_ascii_case(option))
+            || matches!(option, "head" | "torso" | "arms" | "legs" | "hud");
+        if !point_ok {
+            return Err(CmdRet::FailedOption);
+        }
+    }
+    if matches!(canonical, "addoutfit" | "remoutfit") && !wearable_layers().contains(&option) {
+        return Err(CmdRet::FailedOption);
+    }
+    Ok(())
+}
+
+fn attach_point_or_group(option: &str) -> bool {
+    matches!(
+        option,
+        "chest"
+            | "skull"
+            | "left hand"
+            | "right hand"
+            | "left foot"
+            | "right foot"
+            | "spine"
+            | "pelvis"
+            | "mouth"
+            | "chin"
+            | "left ear"
+            | "right ear"
+            | "left eyeball"
+            | "right eyeball"
+            | "nose"
+            | "r upper arm"
+            | "r forearm"
+            | "l upper arm"
+            | "l forearm"
+            | "right hip"
+            | "r upper leg"
+            | "r lower leg"
+            | "left hip"
+            | "l upper leg"
+            | "l lower leg"
+            | "stomach"
+            | "left pec"
+            | "right pec"
+            | "neck"
+            | "root"
+            | "head"
+            | "torso"
+            | "arms"
+            | "legs"
+            | "hud"
+    ) || option.contains("hud")
+}
+
+fn collect_invworn_folders<'a>(folder: &'a crate::host::Folder, out: &mut Vec<&'a crate::host::Folder>) {
+    for child in &folder.children {
+        if child.folded || child.name.starts_with('.') {
+            collect_invworn_folders(child, out);
+            continue;
+        }
+        out.push(child);
+        collect_invworn_folders(child, out);
+    }
+}
+
+fn getpath_item_ids<H: Host>(host: &H, object_id: &str, option: &str) -> Result<Vec<String>, CmdRet> {
+    let worn = host.worn_items();
+    if option.is_empty() {
+        return Ok(worn
+            .into_iter()
+            .filter(|item| item.object_id.as_deref() == Some(object_id))
+            .map(|item| item.id)
+            .collect());
+    }
+    if wearable_layers().contains(&option) {
+        return Ok(worn
+            .into_iter()
+            .filter(|item| item.layer.as_deref() == Some(option))
+            .map(|item| item.id)
+            .collect());
+    }
+    if host
+        .attachment_points()
+        .iter()
+        .any(|point| point.eq_ignore_ascii_case(option))
+    {
+        return Ok(worn
+            .into_iter()
+            .filter(|item| {
+                item.point
+                    .as_deref()
+                    .is_some_and(|point| point.eq_ignore_ascii_case(option))
+            })
+            .map(|item| item.id)
+            .collect());
+    }
+    if is_uuid(option) {
+        let ids: Vec<String> = worn
+            .into_iter()
+            .filter(|item| {
+                item.object_id
+                    .as_deref()
+                    .is_some_and(|id| id.eq_ignore_ascii_case(option))
+            })
+            .map(|item| item.id)
+            .collect();
+        if ids.is_empty() {
+            return Err(CmdRet::FailedOption);
+        }
+        return Ok(ids);
+    }
+    Err(CmdRet::FailedOption)
+}
+
+fn shared_path_of_item<H: Host>(root: &crate::host::Folder, host: &H, item_id: &str) -> Option<String> {
+    if let Some(path) = host.path_of_item(item_id, true) {
+        if !path.is_empty() {
+            return Some(path);
+        }
+    }
+    find_item_path(root, item_id, "")
+}
+
+fn find_item_path(folder: &crate::host::Folder, item_id: &str, prefix: &str) -> Option<String> {
+    if folder.items.iter().any(|item| item.id == item_id) {
+        return Some(prefix.to_string());
+    }
+    for child in &folder.children {
+        let path = if prefix.is_empty() {
+            child.name.clone()
+        } else {
+            format!("{prefix}/{}", child.name)
+        };
+        if child.folded {
+            if child.items.iter().any(|item| item.id == item_id) {
+                return Some(prefix.to_string());
+            }
+            if let Some(found) = find_item_path(child, item_id, prefix) {
+                return Some(found);
+            }
+        } else if let Some(found) = find_item_path(child, item_id, &path) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 fn wear_code<H: Host>(host: &H, folder: &crate::host::Folder) -> String {
@@ -2596,7 +2881,6 @@ impl Engine {
             ObjectKind::OwnAttach => {
                 (!self.has("touchattach") || self.is_exception("touchattach", &root))
                     && (!self.has("touchattachself") || self.is_exception("touchattach", &root))
-                    && self.far_touch_allows_at(host, object_id, offset, true)
             }
         };
         if !allowed && self.has("touchme") && self.object_root_has(host, &root, "touchme") {
@@ -2684,13 +2968,26 @@ impl Engine {
     }
 
     pub fn can_show_name(&self, avatar_id: &str, agent_id: &str) -> bool {
-        if avatar_id == agent_id {
-            return true;
-        }
+        self.can_show_name_in(crate::host::ShowNameContext::Default, avatar_id, agent_id)
+    }
+
+    pub fn can_show_name_in(
+        &self,
+        context: crate::host::ShowNameContext,
+        avatar_id: &str,
+        agent_id: &str,
+    ) -> bool {
         if !self.has("shownames") {
             return true;
         }
-        self.is_exception("shownames", avatar_id)
+        match context {
+            crate::host::ShowNameContext::Default
+            | crate::host::ShowNameContext::TeleportOffer
+            | crate::host::ShowNameContext::TeleportRequest => {
+                avatar_id == agent_id || self.is_exception("shownames", avatar_id)
+            }
+            crate::host::ShowNameContext::Other => false,
+        }
     }
 
     pub fn can_stand<H: Host>(&self, host: &H) -> bool {
@@ -2771,7 +3068,9 @@ impl Engine {
         if self.has("sittp") && distance >= self.modifier_min("sittp", 1.5) {
             return false;
         }
-        if self.has("tplocal") && distance >= self.modifier_min("tplocal", 1.5).min(1.5) {
+        if self.has("tplocal")
+            && distance >= self.modifier_min("tplocal", 1.5).min(crate::types::TPLOCAL_DEFAULT)
+        {
             return false;
         }
         true
@@ -2837,6 +3136,46 @@ impl Engine {
         self.settings.hide_locked_inventory
     }
 
+    pub fn can_move_folder(&self, source: &str, dest: &str) -> bool {
+        if self.folder_or_descendant_locked(source) {
+            return false;
+        }
+        self.folder_lock_keys(source) == self.folder_lock_keys(dest)
+    }
+
+    pub fn can_paste_inventory(&self, source: &str, dest: &str) -> bool {
+        self.can_move_folder(source, dest)
+    }
+
+    fn folder_lock_keys(&self, path: &str) -> Vec<(String, String, bool, bool)> {
+        let mut keys: Vec<_> = self
+            .locks
+            .folders
+            .iter()
+            .filter(|lock| {
+                crate::locks::folder_lock_matches_path(path, &lock.path, lock.subtree)
+            })
+            .map(|lock| {
+                (
+                    lock.issuer.clone(),
+                    lock.path.clone(),
+                    lock.subtree,
+                    lock.allow,
+                )
+            })
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    fn folder_or_descendant_locked(&self, path: &str) -> bool {
+        self.locks.folders.iter().any(|lock| {
+            crate::locks::folder_lock_matches_path(path, &lock.path, lock.subtree)
+                || path.is_empty()
+                || lock.path.to_ascii_lowercase().starts_with(&format!("{}/", path.to_ascii_lowercase()))
+        })
+    }
+
     pub fn can_pay_object(&self) -> bool {
         self.can_buy()
     }
@@ -2850,7 +3189,7 @@ impl Engine {
     }
 
     pub fn can_send_typing_start(&self) -> bool {
-        !self.has("redirchat")
+        !self.has("redirchat") || self.settings.show_redirect_chat_typing
     }
 
     pub fn can_change_camera_fov(&self, object_id: &str) -> bool {
@@ -3105,6 +3444,16 @@ impl Engine {
         );
     }
 
+    pub fn notify_reattach<H: Host>(&self, host: &mut H, point: &str, allowed: bool) {
+        self.emit_wear_notify(
+            host,
+            &format!(
+                "reattached {} {point}",
+                if allowed { "legally" } else { "illegally" }
+            ),
+        );
+    }
+
     pub fn notify_detach<H: Host>(&self, host: &mut H, point: &str, allowed: bool) {
         self.emit_wear_notify(
             host,
@@ -3118,7 +3467,7 @@ impl Engine {
     pub fn notify_sit<H: Host>(&self, host: &mut H, object_id: Option<&str>, allowed: bool) {
         let text = match object_id {
             Some(id) => format!(
-                "sat object {id} {}",
+                "sat object {} {id}",
                 if allowed { "legally" } else { "illegally" }
             ),
             None => format!(
@@ -3132,7 +3481,7 @@ impl Engine {
     pub fn notify_stand<H: Host>(&self, host: &mut H, object_id: Option<&str>, allowed: bool) {
         let text = match object_id {
             Some(id) => format!(
-                "unsat object {id} {}",
+                "unsat object {} {id}",
                 if allowed { "legally" } else { "illegally" }
             ),
             None => format!(

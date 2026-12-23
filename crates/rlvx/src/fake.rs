@@ -77,17 +77,21 @@ impl FakeHost {
             object_id: Some("object-a".into()),
         };
         let inventory = Folder {
+            id: "folder-rlv".into(),
             name: "#RLV".into(),
             children: vec![
                 Folder {
+                    id: "folder-outfit".into(),
                     name: "Outfit".into(),
                     children: vec![],
                     items: vec![shirt.clone()],
                     folded: false,
                 },
                 Folder {
+                    id: "folder-cuffs".into(),
                     name: "Cuffs".into(),
                     children: vec![Folder {
+                        id: "folder-cuffs-chest".into(),
                         name: ".(chest)".into(),
                         children: vec![],
                         items: vec![cuff.clone()],
@@ -97,12 +101,14 @@ impl FakeHost {
                     folded: false,
                 },
                 Folder {
+                    id: "folder-secret".into(),
                     name: ".secret".into(),
                     children: vec![],
                     items: vec![],
                     folded: false,
                 },
                 Folder {
+                    id: "folder-inbox".into(),
                     name: "~inbox".into(),
                     children: vec![],
                     items: vec![],
@@ -192,10 +198,15 @@ fn find_folder<'a>(folder: &'a Folder, path: &str) -> Option<&'a Folder> {
     let mut current = folder;
     for part in path.split('/').filter(|p| !p.is_empty()) {
         let part_l = part.to_ascii_lowercase();
-        current = current.children.iter().find(|child| {
-            let name = child.name.to_ascii_lowercase();
-            name == part_l || (!child.name.starts_with('.') && name.contains(&part_l))
-        })?;
+        current = current
+            .children
+            .iter()
+            .find(|child| child.name.eq_ignore_ascii_case(&part_l))
+            .or_else(|| {
+                current.children.iter().find(|child| {
+                    !child.name.starts_with('.') && child.name.to_ascii_lowercase().contains(&part_l)
+                })
+            })?;
     }
     Some(current)
 }

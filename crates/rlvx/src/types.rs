@@ -131,8 +131,9 @@ pub const SIM_ACCESS_PG: u8 = 13;
 pub const SIM_ACCESS_MATURE: u8 = 21;
 pub const SIM_ACCESS_ADULT: u8 = 42;
 pub const BLOCKED_NAME_TTL_SECS: f64 = 300.0;
-pub const MIN_HOVER_Z: f32 = -2.0;
-pub const MAX_HOVER_Z: f32 = 2.0;
+pub const MIN_HOVER_Z: f32 = -3.0;
+pub const MAX_HOVER_Z: f32 = 3.0;
+pub const TPLOCAL_DEFAULT: f32 = 256.0;
 pub const SETGROUP_THROTTLE_SECS: f64 = 60.0;
 pub const ISSUER_LOOKUP_MISS_LIMIT: u8 = 20;
 

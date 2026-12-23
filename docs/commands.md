@@ -2604,7 +2604,7 @@ Reply channels follow Firestorm: objects need a channel greater than 0, channel 
 - Origin: Shared RLV/RLVa or RLVa
 - Types: reply
 - Syntax: `@behaviour[:option]=param`
-- Options and defaults: see Firestorm RLVa for `getpath`
+- Options and defaults: empty for the issuing attachment, a wearable layer, an attachment point, or a worn attachment object UUID
 - RLVa behavior and host effect: Replies with the #RLV path of a worn shared item.
 - Sample commands: @getpath=1234
 - Expected success result: command accepted; restriction, force, or reply applied
@@ -2618,7 +2618,7 @@ Reply channels follow Firestorm: objects need a channel greater than 0, channel 
 - Origin: Shared RLV/RLVa or RLVa
 - Types: reply
 - Syntax: `@behaviour[:option]=param`
-- Options and defaults: see Firestorm RLVa for `getpathnew`
+- Options and defaults: empty for the issuing attachment, a wearable layer, an attachment point, or a worn attachment object UUID
 - RLVa behavior and host effect: Replies with the newer #RLV path form of a worn shared item.
 - Sample commands: @getpathnew=1234
 - Expected success result: command accepted; restriction, force, or reply applied
@@ -2660,8 +2660,8 @@ Reply channels follow Firestorm: objects need a channel greater than 0, channel 
 - Origin: Shared RLV/RLVa or RLVa
 - Types: reply
 - Syntax: `@behaviour[:option]=param`
-- Options and defaults: see Firestorm RLVa for `getsitid`
-- RLVa behavior and host effect: Replies with the root UUID of the seat, or the null UUID when standing or sitting on the ground.
+- Options and defaults: none
+- RLVa behavior and host effect: Replies with the seat root UUID, the agent UUID on a ground sit, or the null UUID when standing.
 - Sample commands: @getsitid=1234
 - Expected success result: command accepted; restriction, force, or reply applied
 - Expected failure cases: syntax, option, param, unknown, lock, duplicate, unset, blocked

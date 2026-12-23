@@ -67,7 +67,7 @@ fn restriction_state_clear_and_status() {
     assert_eq!(host.last_reply().unwrap(), "/sit");
     assert_eq!(
         engine.process_one(&mut host, "object-a", "sit=n", true),
-        CmdRet::FailedDuplicate
+        CmdRet::SuccessDuplicate
     );
     engine.process_owner_say(&mut host, "object-b", "@sit=n");
     engine.process_owner_say(&mut host, "object-a", "@sit=y");
@@ -81,7 +81,7 @@ fn restriction_state_clear_and_status() {
     assert!(engine.can_fly());
     assert_eq!(
         engine.process_one(&mut host, "object-a", "fly=y", true),
-        CmdRet::FailedUnset
+        CmdRet::SuccessUnset
     );
     engine.process_owner_say(&mut host, "object-a", "@setcam=n");
     assert_eq!(
@@ -117,6 +117,35 @@ fn query_replies_and_empty_failures() {
     assert_eq!(host.last_reply().unwrap(), "none");
     engine.process_owner_say(&mut host, "object-a", "@findfolder:Cuffs=1234");
     assert_eq!(host.last_reply().unwrap(), "Cuffs");
+    engine.process_owner_say(&mut host, "object-a", "@getpath:shirt=1234");
+    assert_eq!(host.last_reply().unwrap(), "Outfit");
+    engine.process_owner_say(&mut host, "object-a", "@getpath:chest=1234");
+    assert_eq!(host.last_reply().unwrap(), "Cuffs");
+    engine.process_owner_say(&mut host, "object-a", "@getpath=1234");
+    assert_eq!(host.last_reply().unwrap(), "Cuffs");
+    engine.process_owner_say(&mut host, "object-a", "@getpathnew:chest=1234");
+    assert_eq!(host.last_reply().unwrap(), "Cuffs");
+    assert_eq!(
+        engine.process_one(
+            &mut host,
+            "object-a",
+            "getpath:22222222-2222-2222-2222-222222222222=1234",
+            true
+        ),
+        CmdRet::FailedOption
+    );
+    host.worn[1].object_id = Some("cccccccc-cccc-cccc-cccc-cccccccccccc".into());
+    engine.process_owner_say(
+        &mut host,
+        "object-a",
+        "@getpath:cccccccc-cccc-cccc-cccc-cccccccccccc=1234",
+    );
+    assert_eq!(host.last_reply().unwrap(), "Cuffs");
+    host.worn[1].object_id = Some("object-a".into());
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "getpath:not-a-path=1234", true),
+        CmdRet::FailedOption
+    );
     engine.process_owner_say(&mut host, "object-a", "@getcam_fov=1234");
     assert_eq!(host.last_reply().unwrap(), "1.047");
 }
@@ -270,6 +299,7 @@ fn sample_for(name: &str, param_type: ParamType, option: rlvx::types::OptionKind
     match param_type {
         ParamType::Reply => match name {
             "findfolder" | "findfolders" => format!("{name}:Cuffs=1234"),
+            "getpath" | "getpathnew" => format!("{name}:shirt=1234"),
             _ => format!("{name}=1234"),
         },
         ParamType::Force => match name {
@@ -416,7 +446,7 @@ fn plan_edge_cases() {
         "tprequest_sec=n",
     ] {
         let ret = engine.process_one(&mut host, "object-a", sec, true);
-        assert!(ret.is_success() || ret == CmdRet::FailedDuplicate, "{sec} -> {ret:?}");
+        assert!(ret.is_success() || ret == CmdRet::SuccessDuplicate, "{sec} -> {ret:?}");
         let unlock = sec.replacen("=n", "=y", 1);
         let _ = engine.process_one(&mut host, "object-a", &unlock, true);
     }
@@ -528,11 +558,11 @@ fn missing_shared_folder_is_rejected() {
 #[test]
 fn unused_settings_change_query_results() {
     let (mut engine, mut host) = setup();
-    assert!(!engine.can_accept_shared_offer(&host));
-    let mut settings = engine.settings().clone();
-    settings.forbid_give_to_rlv = false;
-    engine.set_settings(settings);
     assert!(engine.can_accept_shared_offer(&host));
+    let mut settings = engine.settings().clone();
+    settings.forbid_give_to_rlv = true;
+    engine.set_settings(settings);
+    assert!(!engine.can_accept_shared_offer(&host));
 
     assert!(!engine.hide_locked_inventory());
     let mut settings = engine.settings().clone();
@@ -833,10 +863,7 @@ fn pending_ground_sit_nostrip_detach_and_getsitid_root() {
     engine.on_stand(&mut host);
     assert!(host.sitting_ground);
     engine.process_owner_say(&mut host, "object-a", "@getsitid=1234");
-    assert_eq!(
-        host.last_reply().unwrap(),
-        "00000000-0000-0000-0000-000000000000"
-    );
+    assert_eq!(host.last_reply().unwrap(), host.agent_id());
 
     host.unsit();
     host.seat_roots.insert(
@@ -982,14 +1009,27 @@ fn firestorm_parity_intake_force_and_queries() {
     );
 
     engine.process_owner_say(&mut host, "object-a", "@adjustheight:500=force");
-    assert_eq!(host.hover_m, 2.0);
+    assert_eq!(host.hover_m, 3.0);
 
     engine.process_owner_say(&mut host, "object-a", "@notify:2222=n");
     engine.notify_sit(&mut host, None, true);
+    engine.notify_sit(
+        &mut host,
+        Some("dddddddd-dddd-dddd-dddd-dddddddddddd"),
+        true,
+    );
+    engine.notify_reattach(&mut host, "chest", true);
     assert!(host
         .notifies
         .iter()
         .any(|(_, text)| text == "/sat ground legally"));
+    assert!(host.notifies.iter().any(|(_, text)| {
+        text == "/sat object legally dddddddd-dddd-dddd-dddd-dddddddddddd"
+    }));
+    assert!(host
+        .notifies
+        .iter()
+        .any(|(_, text)| text == "/reattached legally chest"));
 
     host.objects.remove("object-b");
     engine.on_gc(&mut host);

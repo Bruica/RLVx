@@ -42,11 +42,21 @@ pub struct WornItem {
 
 #[derive(Clone, Debug, Default)]
 pub struct Folder {
+    pub id: String,
     pub name: String,
     pub children: Vec<Folder>,
     pub items: Vec<WornItem>,
     /// Folded point folders such as `.(chest)` count as part of the parent for `@getinvworn`.
     pub folded: bool,
+}
+
+/// Firestorm `@shownames` hide contexts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShowNameContext {
+    Default,
+    TeleportOffer,
+    TeleportRequest,
+    Other,
 }
 
 /// Host callbacks used by the RLVx engine.
@@ -110,6 +120,9 @@ pub trait Host {
     fn find_shared_path(&self, query: &str, all: bool) -> Vec<String>;
     fn path_of_item(&self, item_id: &str, newer: bool) -> Option<String>;
     fn object_folder(&self, object_id: &str) -> Option<String>;
+    fn object_folders(&self, object_id: &str) -> Vec<String> {
+        self.object_folder(object_id).into_iter().collect()
+    }
 
     fn camera_distance(&self) -> f32;
     fn camera_fov(&self) -> f32;

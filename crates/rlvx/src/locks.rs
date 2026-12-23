@@ -191,6 +191,10 @@ impl LockState {
     }
 }
 
+pub fn folder_lock_matches_path(path: &str, lock_path: &str, subtree: bool) -> bool {
+    folder_lock_matches(path, lock_path, subtree, true)
+}
+
 fn folder_lock_matches(path: &str, lock_path: &str, subtree: bool, shared: bool) -> bool {
     if lock_path == "__root__" {
         return !shared;

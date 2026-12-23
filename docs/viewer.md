@@ -58,7 +58,9 @@ Implement every required `Host` method. Defaults exist for world classification,
 
 `WornItem.object_id` should be the attached object UUID when the worn item is an attachment. Forced detach uses that id and skips an attachment that has no `object_id`. `@detachme` still asks the host to detach the issuing object, including nostrip items.
 
-`Host::sitting_on` is the seat object, or none when standing or sitting on the ground. `Host::is_sitting` is required and is true for both object sit and ground sit. `@getsitid` replies with `object_root` of the seat, or the null UUID on the ground.
+`Host::sitting_on` is the seat object, or none when standing or sitting on the ground. `Host::is_sitting` is required and is true for both object sit and ground sit. `@getsitid` replies with `object_root` of the seat, the agent UUID on a ground sit, or the null UUID when standing.
+
+`@getpath` and `@getpathnew` take an empty option for the issuing attachment, a wearable layer, an attachment point, or a worn attachment object UUID. `WornItem.object_id` has to match that UUID.
 
 The engine never sits, wears, or teleports by itself except when a force command asks the host to do it.
 
@@ -70,22 +72,22 @@ Before the matching viewer action, ask the engine:
 | --- | --- |
 | Sit / stand / jump / fly / run | `can_sit_object`, `can_sit_object_at`, `can_ground_sit`, `can_stand`, `can_jump_now`, `can_fly_now`, `can_alwaysrun`, `can_temprun` |
 | Chat and IM | `can_send_chat`, `filter_chat`, `should_redir_chat`, `can_send_channel`, `can_recv_chat`, `can_recv_emote`, `can_send_im`, `can_send_im_now`, `can_recv_im`, `can_start_im` |
-| Names and UI | `can_show_name`, `can_show_name_tag`, `can_show_self`, `can_show_self_head`, `can_show_location`, `can_show_inventory`, `can_show_minimap`, `can_show_world_map`, `can_show_nearby`, `can_show_hover_text`, `can_highlight_transparent`, `can_view_transparent`, `can_view_wireframe`, `hide_locked_inventory` |
+| Names and UI | `can_show_name`, `can_show_name_in`, `can_show_name_tag`, `can_show_self`, `can_show_self_head`, `can_show_location`, `can_show_inventory`, `can_show_minimap`, `can_show_world_map`, `can_show_nearby`, `can_show_hover_text`, `can_highlight_transparent`, `can_view_transparent`, `can_view_wireframe`, `hide_locked_inventory` |
 | Touch, edit, interact | `can_touch`, `can_touch_at`, `touch_this_ignores_click`, `can_edit`, `can_interact`, `can_interact_at` |
 | Teleport | `can_teleport_location`, `can_teleport_landmark`, `can_teleport_local`, `can_accept_tp_offer`, `can_accept_tp_request`, `auto_accept_tp`, `can_login_last_location` |
-| Inventory | `can_wear_item`, `can_replace_item`, `can_unwear_item`, `can_detach_object`, `can_give_inventory`, `can_give_inventory_any`, `can_accept_shared_offer` |
+| Inventory | `can_wear_item`, `can_replace_item`, `can_unwear_item`, `can_detach_object`, `can_give_inventory`, `can_give_inventory_any`, `can_accept_shared_offer`, `can_move_folder`, `can_paste_inventory` |
 | Camera, group, env, debug | `can_change_camera_fov`, `can_change_to_mouselook`, `camera_distance_limits`, `camera_fov_limits`, `can_change_group`, `can_change_environment`, `can_change_debug` |
 | Other | `can_buy`, `can_pay_avatar`, `can_pay_object`, `can_rez`, `can_build`, `can_play_gestures`, `can_view_note`, `can_view_script`, `can_view_texture`, `redir_chat_channels`, `redir_emote_channels`, `chat_volume` |
 
 `@shownametags=n` still shows the wearer's own nametag.
 
-When `@sendchat=n` is held, pass outgoing channel 0 text through `filter_chat`. OOC `((...))` stays if `Settings.can_ooc` is true. Slash commands of 7 characters or less stay. Emotes with blocked punctuation are replaced. Other emotes are cut at 20 characters or the first dot unless `@emote` is held. Filtered text becomes `...` when `Settings.show_ellipsis` is true, otherwise empty. `@redirchat` uses `should_redir_chat`, which redirects only text that filter would hide. Send that text to every channel from `redir_chat_channels`. After wear, attach, sit, or stand, call `notify_wear`, `notify_attach`, `notify_sit`, and the matching takeoff, detach, and stand helpers so `@notify` listeners get the Firestorm strings.
+When `@sendchat=n` is held, pass outgoing channel 0 text through `filter_chat`. OOC `((...))` stays if `Settings.can_ooc` is true. Slash commands of 7 characters or less stay. Emotes with blocked punctuation are replaced. Other emotes are cut at 20 characters or the first dot unless `@emote` is held. Filtered text becomes `...` when `Settings.show_ellipsis` is true, otherwise empty. `@redirchat` uses `should_redir_chat`, which redirects only text that filter would hide. Send that text to every channel from `redir_chat_channels`. After wear, attach, reattach, sit, or stand, call `notify_wear`, `notify_attach`, `notify_reattach`, `notify_sit`, and the matching takeoff, detach, and stand helpers so `@notify` listeners get the Firestorm strings.
 
 `@sitground=force` while seated on an object stands first. Call `engine.on_stand(&mut host)` after the stand finishes so the pending ground sit can run. Forced `@detach` and `@remattach` skip nostrip items.
 
 Pass the click offset into `can_touch_at`, `can_interact_at`, and `can_sit_object_at` so `@fartouch` and `@sittp` measure the clicked point. Folder locks and folder force commands fail when the shared folder is missing.
 
-`Settings.forbid_give_to_rlv` defaults to true, matching Firestorm. When it is true, `can_accept_shared_offer` is false. `Settings.wear_replace_unlocked` decides whether a replace may land on a locked attachment point. `Settings.touch_this_ignore_clicks` makes `touch_this_ignores_click` true for a blocked `@touchthis` object.
+`Settings.forbid_give_to_rlv` defaults to false, matching Firestorm `RestrainedLoveForbidGiveToRLV`. When it is true, `can_accept_shared_offer` is false. `Settings.wear_replace_unlocked` decides whether a replace may land on a locked attachment point. `Settings.touch_this_ignore_clicks` makes `touch_this_ignores_click` true for a blocked `@touchthis` object.
 
 Compatibility `@version` replies use `engine.is_compatibility_object(creator, name)` after the viewer fills `Settings.compatibility`. Folder names that start with the wear prefixes are classified by `engine.folder_wear_replace(folder_name)`.
 

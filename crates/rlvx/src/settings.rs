@@ -34,6 +34,7 @@ pub struct Settings {
     pub compatibility: Vec<CompatRule>,
     pub can_ooc: bool,
     pub show_ellipsis: bool,
+    pub show_redirect_chat_typing: bool,
     /// 0 never, 1 PG, 2 Mature, 3 Adult. Matches Firestorm `RLVaExperienceMaturityThreshold`.
     pub experience_maturity_threshold: u8,
     pub blocked_experiences: Vec<String>,
@@ -51,7 +52,7 @@ impl Default for Settings {
             enable_shared_wear: true,
             enable_temp_attach: true,
             no_set_env: false,
-            forbid_give_to_rlv: true,
+            forbid_give_to_rlv: false,
             hide_locked_layers: false,
             hide_locked_attach: false,
             hide_locked_inventory: false,
@@ -63,6 +64,7 @@ impl Default for Settings {
             compatibility: Vec::new(),
             can_ooc: true,
             show_ellipsis: true,
+            show_redirect_chat_typing: false,
             experience_maturity_threshold: 2,
             blocked_experiences: vec![DEFAULT_BLOCKED_EXPERIENCE.into()],
         }

@@ -26,7 +26,7 @@ pub mod types;
 
 pub use engine::Engine;
 pub use fake::FakeHost;
-pub use host::{Host, ImQueryConsent, ObjectKind, WornItem};
+pub use host::{Host, ImQueryConsent, ObjectKind, ShowNameContext, WornItem};
 pub use settings::{Settings, DEFAULT_BLOCKED_EXPERIENCE};
 pub use types::{
     truncate_reply, CmdRet, Command, ParamType, IM_LIST_DENY, IM_LIST_SUFFIX, IM_STOP_ENDSESSION,
