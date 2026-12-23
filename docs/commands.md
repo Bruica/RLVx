@@ -84,7 +84,7 @@ Reply channels follow Firestorm: objects need a channel greater than 0, channel 
 - Origin: Shared RLV/RLVa or RLVa
 - Types: addrem
 - Syntax: `@behaviour[:option]=param`
-- Options and defaults: see Firestorm RLVa for `addattach`
+- Options and defaults: empty for every point, or a real attachment point name
 - RLVa behavior and host effect: Blocks attaching. Point option blocks only that attachment point.
 - Sample commands: @addattach=n / @addattach=y
 - Expected success result: command accepted; restriction, force, or reply applied
@@ -252,8 +252,8 @@ Reply channels follow Firestorm: objects need a channel greater than 0, channel 
 - Origin: Shared RLV/RLVa or RLVa
 - Types: addrem, force
 - Syntax: `@behaviour[:option]=param`
-- Options and defaults: see Firestorm RLVa for `detach`
-- RLVa behavior and host effect: Blocks detaching. Point option blocks only that attachment point.
+- Options and defaults: restriction takes empty or a real attachment point name; force also takes a group, folder, or attachment UUID
+- RLVa behavior and host effect: Blocks detaching. Empty restriction locks the attachment root. Point option blocks only that attachment point.
 - Sample commands: @detach=n / @detach=y / @detach:chest=force
 - Expected success result: command accepted; restriction, force, or reply applied
 - Expected failure cases: syntax, option, param, unknown, lock, duplicate, unset, blocked
@@ -714,7 +714,7 @@ Reply channels follow Firestorm: objects need a channel greater than 0, channel 
 - Origin: Shared RLV/RLVa or RLVa
 - Types: addrem, force
 - Syntax: `@behaviour[:option]=param`
-- Options and defaults: see Firestorm RLVa for `remattach`
+- Options and defaults: restriction takes empty or a real attachment point name; force also takes a group, folder, or attachment UUID
 - RLVa behavior and host effect: Blocks removing attachments. Point option blocks only that point.
 - Sample commands: @remattach=n / @remattach=y / @remattach:chest=force
 - Expected success result: command accepted; restriction, force, or reply applied
@@ -2324,8 +2324,8 @@ Reply channels follow Firestorm: objects need a channel greater than 0, channel 
 - Origin: Shared RLV/RLVa or RLVa
 - Types: reply
 - Syntax: `@behaviour[:option]=param`
-- Options and defaults: see Firestorm RLVa for `findfolder`
-- RLVa behavior and host effect: Replies with the first matching #RLV path.
+- Options and defaults: one or more substrings joined by &&
+- RLVa behavior and host effect: Replies with the deepest matching #RLV path. Hidden and ~ folders never match themselves.
 - Sample commands: @findfolder=1234
 - Expected success result: command accepted; restriction, force, or reply applied
 - Expected failure cases: syntax, option, param, unknown, lock, duplicate, unset, blocked
@@ -2338,8 +2338,8 @@ Reply channels follow Firestorm: objects need a channel greater than 0, channel 
 - Origin: Shared RLV/RLVa or RLVa
 - Types: reply
 - Syntax: `@behaviour[:option]=param`
-- Options and defaults: see Firestorm RLVa for `findfolders`
-- RLVa behavior and host effect: Replies with all matching #RLV paths.
+- Options and defaults: one or more substrings joined by &&
+- RLVa behavior and host effect: Replies with all matching #RLV paths. Hidden and ~ folders never match themselves.
 - Sample commands: @findfolders=1234
 - Expected success result: command accepted; restriction, force, or reply applied
 - Expected failure cases: syntax, option, param, unknown, lock, duplicate, unset, blocked
@@ -2366,8 +2366,8 @@ Reply channels follow Firestorm: objects need a channel greater than 0, channel 
 - Origin: Shared RLV/RLVa or RLVa
 - Types: reply
 - Syntax: `@behaviour[:option]=param`
-- Options and defaults: see Firestorm RLVa for `getaddoutfitnames`
-- RLVa behavior and host effect: Replies with wearable layers that can still be worn.
+- Options and defaults: none
+- RLVa behavior and host effect: Replies with wearable layers that can still be worn, in wearable enum order.
 - Sample commands: @getaddoutfitnames=1234
 - Expected success result: command accepted; restriction, force, or reply applied
 - Expected failure cases: syntax, option, param, unknown, lock, duplicate, unset, blocked
@@ -2562,8 +2562,8 @@ Reply channels follow Firestorm: objects need a channel greater than 0, channel 
 - Origin: Shared RLV/RLVa or RLVa
 - Types: reply
 - Syntax: `@behaviour[:option]=param`
-- Options and defaults: see Firestorm RLVa for `getinvworn`
-- RLVa behavior and host effect: Replies |XY and |XY,child entries. Digits: 0 none, 1 unworn, 2 partial, 3 all worn.
+- Options and defaults: empty for #RLV, or a shared folder path
+- RLVa behavior and host effect: Replies |XY and |XY,child entries for direct non-hidden children, sorted by folder UUID. Digits: 0 none, 1 unworn, 2 partial, 3 all worn.
 - Sample commands: @getinvworn=1234
 - Expected success result: command accepted; restriction, force, or reply applied
 - Expected failure cases: syntax, option, param, unknown, lock, duplicate, unset, blocked
@@ -2590,8 +2590,8 @@ Reply channels follow Firestorm: objects need a channel greater than 0, channel 
 - Origin: Shared RLV/RLVa or RLVa
 - Types: reply
 - Syntax: `@behaviour[:option]=param`
-- Options and defaults: see Firestorm RLVa for `getoutfitnames`
-- RLVa behavior and host effect: Replies with wearable layer names.
+- Options and defaults: none
+- RLVa behavior and host effect: Replies with worn wearable layer names in wearable enum order.
 - Sample commands: @getoutfitnames=1234
 - Expected success result: command accepted; restriction, force, or reply applied
 - Expected failure cases: syntax, option, param, unknown, lock, duplicate, unset, blocked
@@ -2632,8 +2632,8 @@ Reply channels follow Firestorm: objects need a channel greater than 0, channel 
 - Origin: Shared RLV/RLVa or RLVa
 - Types: reply
 - Syntax: `@behaviour[:option]=param`
-- Options and defaults: see Firestorm RLVa for `getremattachnames`
-- RLVa behavior and host effect: Replies with attachment point names that can still be removed.
+- Options and defaults: optional attachment group
+- RLVa behavior and host effect: Replies with attachment points that have at least one force-detachable attachment.
 - Sample commands: @getremattachnames=1234
 - Expected success result: command accepted; restriction, force, or reply applied
 - Expected failure cases: syntax, option, param, unknown, lock, duplicate, unset, blocked
@@ -2646,8 +2646,8 @@ Reply channels follow Firestorm: objects need a channel greater than 0, channel 
 - Origin: Shared RLV/RLVa or RLVa
 - Types: reply
 - Syntax: `@behaviour[:option]=param`
-- Options and defaults: see Firestorm RLVa for `getremoutfitnames`
-- RLVa behavior and host effect: Replies with wearable layers that can still be removed.
+- Options and defaults: none
+- RLVa behavior and host effect: Replies with clothing layers that can still be force-removed, in wearable enum order.
 - Sample commands: @getremoutfitnames=1234
 - Expected success result: command accepted; restriction, force, or reply applied
 - Expected failure cases: syntax, option, param, unknown, lock, duplicate, unset, blocked

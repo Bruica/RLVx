@@ -501,8 +501,9 @@ fn viewer_query_and_lock_surface() {
     assert!(!engine.can_unwear_item("Outfit", Some("shirt"), None, true, false));
     assert_eq!(
         engine.process_one(&mut host, "object-a", "remoutfit:shirt=force", true),
-        CmdRet::FailedLock
+        CmdRet::Success
     );
+    assert!(host.worn_layer("shirt"));
     engine.process_owner_say(&mut host, "object-a", "@addattach:chest=y,@remoutfit:shirt=y");
     assert!(engine.can_wear_item("Cuffs", None, Some("chest"), true));
 
@@ -915,7 +916,7 @@ fn pending_ground_sit_nostrip_detach_and_getsitid_root() {
     });
     engine.process_owner_say(&mut host, "object-a", "@detach:chest=force");
     assert!(host.worn.iter().any(|item| item.name == "Cuff"));
-    assert!(host.worn.iter().any(|item| item.name == "Loose Chest"));
+    assert!(!host.worn.iter().any(|item| item.name == "Loose Chest"));
     assert!(!host.worn.iter().any(|item| item.name == "Keyed Chest"));
     assert!(!host.actions.iter().any(|action| action == "detach:chest"));
     engine.process_owner_say(&mut host, "object-a", "@detachme=force");
@@ -998,6 +999,7 @@ fn firestorm_parity_intake_force_and_queries() {
     assert!(worn.starts_with('|'));
     assert!(worn.contains(",Outfit|"));
     assert!(!worn.contains("|Outfit,"));
+    assert!(!worn.contains(".secret"));
 
     assert_eq!(
         engine.process_one(&mut host, "object-a", "findfolder=1234", true),
@@ -1034,4 +1036,54 @@ fn firestorm_parity_intake_force_and_queries() {
     host.objects.remove("object-b");
     engine.on_gc(&mut host);
     assert!(!engine.has("tploc"));
+}
+
+#[test]
+fn firestorm_lock_force_and_inventory_name_rules() {
+    let (mut engine, mut host) = setup();
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "addattach:head=n", true),
+        CmdRet::FailedOption
+    );
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "detach:hud=n", true),
+        CmdRet::FailedOption
+    );
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "detach:head=force", true),
+        CmdRet::Success
+    );
+
+    engine.process_owner_say(&mut host, "object-a", "@detach=n");
+    assert!(!engine.can_detach_object("object-a", Some("chest")));
+    engine.process_owner_say(&mut host, "object-a", "@detach=y");
+    assert!(engine.can_detach_object("object-a", Some("chest")));
+
+    engine.process_owner_say(&mut host, "object-b", "@remoutfit:shirt=n");
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "remoutfit:shirt=force", true),
+        CmdRet::Success
+    );
+    assert!(host.worn_layer("shirt"));
+
+    engine.process_owner_say(&mut host, "object-a", "@getoutfitnames=1234");
+    assert_eq!(host.last_reply().unwrap(), "shirt");
+    assert_eq!(
+        engine.process_one(&mut host, "object-a", "getoutfitnames:shirt=1234", true),
+        CmdRet::FailedOption
+    );
+    engine.process_owner_say(&mut host, "object-a", "@getremoutfitnames=1234");
+    assert_eq!(host.last_reply().unwrap(), "");
+    engine.process_owner_say(&mut host, "object-b", "@remoutfit:shirt=y");
+    engine.process_owner_say(&mut host, "object-a", "@getremoutfitnames=1234");
+    assert_eq!(host.last_reply().unwrap(), "shirt");
+    engine.process_owner_say(&mut host, "object-a", "@getaddoutfitnames=1234");
+    assert!(host.last_reply().unwrap().contains("shirt"));
+    engine.process_owner_say(&mut host, "object-a", "@getremattachnames=1234");
+    assert_eq!(host.last_reply().unwrap(), "");
+
+    engine.process_owner_say(&mut host, "object-a", "@findfolder:cuff&&uffs=1234");
+    assert_eq!(host.last_reply().unwrap(), "Cuffs");
+    engine.process_owner_say(&mut host, "object-a", "@findfolder:inbox=1234");
+    assert_eq!(host.last_reply().unwrap(), "");
 }

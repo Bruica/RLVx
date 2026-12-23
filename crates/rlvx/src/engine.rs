@@ -7,7 +7,10 @@
 //! Restriction engine: locks, exceptions, queries, and command dispatch.
 
 use crate::dictionary::{active_entries, getcommand_list, lookup, DictEntry};
-use crate::host::{debug_settings, env_settings, wearable_layers, Host, ImQueryConsent, ObjectKind};
+use crate::host::{
+    debug_settings, env_settings, is_body_part, wearable_enum_order, wearable_layers, Host,
+    ImQueryConsent, ObjectKind,
+};
 use crate::locks::{FolderLock, LockMask, LockState};
 use crate::parse::{is_valid_reply_channel, parse_command, split_ownersay};
 use crate::settings::Settings;
@@ -961,17 +964,9 @@ impl Engine {
                 self.force_detach(host, object_id, cmd, entry.canonical)
             }
             "remoutfit" => {
-                if self.has_except("remoutfit", object_id) {
-                    return CmdRet::FailedLock;
-                }
                 if cmd.option.is_empty() {
-                    for layer in wearable_layers() {
-                        if matches!(layer, "skin" | "eyes" | "hair" | "shape") {
-                            continue;
-                        }
-                        if host.worn_layer(layer) && self.locks.can_remove_layer(layer) {
-                            host.remove_layer(layer);
-                        }
+                    for layer in wearable_enum_order() {
+                        self.force_remove_layer(host, layer);
                     }
                     return CmdRet::Success;
                 }
@@ -986,10 +981,7 @@ impl Engine {
                 if !wearable_layers().contains(&cmd.option.as_str()) {
                     return CmdRet::FailedOption;
                 }
-                if !self.locks.can_remove_layer(&cmd.option) {
-                    return CmdRet::FailedLock;
-                }
-                host.remove_layer(&cmd.option);
+                self.force_remove_layer(host, &cmd.option);
                 CmdRet::Success
             }
             _ => CmdRet::FailedParam,
@@ -1140,9 +1132,6 @@ impl Engine {
     }
 
     fn force_detach<H: Host>(&mut self, host: &mut H, object_id: &str, cmd: &Command, canonical: &str) -> CmdRet {
-        if self.has_except("detach", object_id) || self.has_except("remattach", object_id) {
-            return CmdRet::FailedLock;
-        }
         if Self::object_context_pending(host, object_id, canonical) {
             return CmdRet::SuccessDelayed;
         }
@@ -1174,9 +1163,6 @@ impl Engine {
                 Err(ret) => return ret,
             };
             for path in paths {
-                if !self.locks.folder_allows(&path, false, true) && !self.locks.folder_allows(&cmd.option, false, true) {
-                    return CmdRet::FailedLock;
-                }
                 self.force_detach_folder(host, &path, canonical.contains("all"));
             }
         } else {
@@ -1232,10 +1218,68 @@ impl Engine {
             return;
         }
         if let Some(object_id) = &item.object_id {
+            let root = host.object_root(object_id);
+            if !self.locks.can_detach_object(&root, item.point.as_deref()) {
+                return;
+            }
             host.detach_object(object_id);
-        } else if let Some(layer) = &item.layer {
-            host.remove_layer(layer);
+        } else {
+            host.remove_worn_item(item);
         }
+    }
+
+    fn force_remove_layer<H: Host>(&self, host: &mut H, layer: &str) {
+        if is_body_part(layer) {
+            return;
+        }
+        for item in host.worn_items() {
+            if item.layer.as_deref() == Some(layer) {
+                self.force_detach_item(host, &item);
+            }
+        }
+    }
+
+    fn force_detachable<H: Host>(&self, host: &H, item: &crate::host::WornItem) -> bool {
+        if item.nostrip {
+            return false;
+        }
+        if !self.can_unwear_item(
+            &item.folder,
+            item.layer.as_deref(),
+            item.point.as_deref(),
+            item.shared,
+            item.nostrip,
+        ) {
+            return false;
+        }
+        if let Some(object_id) = &item.object_id {
+            let root = host.object_root(object_id);
+            if !self.locks.can_detach_object(&root, item.point.as_deref()) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn force_removable_layer<H: Host>(&self, host: &H, layer: &str) -> bool {
+        if is_body_part(layer) {
+            return false;
+        }
+        host.worn_items()
+            .iter()
+            .any(|item| item.layer.as_deref() == Some(layer) && self.force_detachable(host, item))
+    }
+
+    fn can_wear_layer_now<H: Host>(&self, host: &H, layer: &str) -> bool {
+        if !self.locks.can_wear_layer(layer) {
+            return false;
+        }
+        let locked_worn = host.worn_items().iter().any(|item| {
+            item.layer.as_deref() == Some(layer)
+                && (!self.locks.can_remove_layer(layer)
+                    || !self.locks.folder_allows(&item.folder, false, item.shared))
+        });
+        !locked_worn || host.can_add_wearable(layer)
     }
 
     fn object_context_pending<H: Host>(host: &H, object_id: &str, canonical: &str) -> bool {
@@ -1490,13 +1534,13 @@ impl Engine {
                 if cmd.option.is_empty() {
                     (String::new(), CmdRet::FailedOption)
                 } else {
-                    let found = host.find_shared_path(&cmd.option, true);
+                    let found = find_shared_folders(host, &cmd.option);
                     let best = found.into_iter().max_by_key(|path| path.matches('/').count());
                     (best.unwrap_or_default(), CmdRet::Success)
                 }
             }
             "findfolders" if cmd.option.is_empty() => (String::new(), CmdRet::FailedOption),
-            "findfolders" => (host.find_shared_path(&cmd.option, true).join(","), CmdRet::Success),
+            "findfolders" => (find_shared_folders(host, &cmd.option).join(","), CmdRet::Success),
             "getpath" | "getpathnew" => {
                 self.reply_getpath(host, object_id, &cmd.option, entry.canonical == "getpathnew")
             }
@@ -1529,34 +1573,30 @@ impl Engine {
             ),
             "getremattachnames" => (
                 self.attach_names(host, &cmd.option, |engine, host, point| {
-                    !host.worn_on_point(point).is_empty() && engine.locks.can_detach_point(point)
+                    host.worn_on_point(point)
+                        .iter()
+                        .any(|item| engine.force_detachable(host, item))
                 }),
                 CmdRet::Success,
             ),
-            "getoutfitnames" => (
-                wearable_layers()
-                    .into_iter()
-                    .filter(|layer| host.worn_layer(layer))
-                    .collect::<Vec<_>>()
-                    .join(","),
-                CmdRet::Success,
-            ),
-            "getaddoutfitnames" => (
-                wearable_layers()
-                    .into_iter()
-                    .filter(|layer| self.locks.can_wear_layer(layer))
-                    .collect::<Vec<_>>()
-                    .join(","),
-                CmdRet::Success,
-            ),
-            "getremoutfitnames" => (
-                wearable_layers()
-                    .into_iter()
-                    .filter(|layer| host.worn_layer(layer) && self.locks.can_remove_layer(layer))
-                    .collect::<Vec<_>>()
-                    .join(","),
-                CmdRet::Success,
-            ),
+            "getoutfitnames" | "getaddoutfitnames" | "getremoutfitnames" => {
+                if !cmd.option.is_empty() {
+                    (String::new(), CmdRet::FailedOption)
+                } else {
+                    (
+                        wearable_enum_order()
+                            .into_iter()
+                            .filter(|layer| match entry.canonical {
+                                "getoutfitnames" => host.worn_layer(layer),
+                                "getaddoutfitnames" => self.can_wear_layer_now(host, layer),
+                                _ => self.force_removable_layer(host, layer),
+                            })
+                            .collect::<Vec<_>>()
+                            .join(","),
+                        CmdRet::Success,
+                    )
+                }
+            }
             _ => (String::new(), CmdRet::Success),
         }
     }
@@ -1723,11 +1763,7 @@ impl Engine {
         let mut reply = format!("|{}", wear_code(host, &folder));
         let mut nested = Vec::new();
         collect_invworn_folders(&folder, &mut nested);
-        nested.sort_by(|a, b| {
-            let left = if a.id.is_empty() { &a.name } else { &a.id };
-            let right = if b.id.is_empty() { &b.name } else { &b.id };
-            left.cmp(right)
-        });
+        nested.sort_by(|a, b| a.id.cmp(&b.id));
         for child in nested {
             reply.push_str(&format!(",{}|{}", child.name, wear_code(host, child)));
         }
@@ -2099,7 +2135,8 @@ impl Engine {
         match canonical {
             "detach" if option.is_empty() => {
                 if host.object_kind(object_id) == ObjectKind::OwnAttach {
-                    self.locks.add_attach_object(object_id, object_id);
+                    self.locks
+                        .add_attach_object(&host.object_root(object_id), object_id);
                 }
             }
             "detach" | "remattach" if !option.is_empty() => {
@@ -2221,7 +2258,9 @@ impl Engine {
 
     fn apply_remove_locks<H: Host>(&mut self, host: &H, object_id: &str, canonical: &str, option: &str) {
         match canonical {
-            "detach" if option.is_empty() => self.locks.remove_attach_object(object_id, object_id),
+            "detach" if option.is_empty() => self
+                .locks
+                .remove_attach_object(&host.object_root(object_id), object_id),
             "detach" | "remattach" if !option.is_empty() => {
                 self.locks.remove_attach_point(option, object_id, LockMask::Both);
             }
@@ -2430,9 +2469,7 @@ fn validate_option(entry: &DictEntry, option: &str, param_type: ParamType) -> Re
                     return Err(CmdRet::FailedOption);
                 }
             } else if matches!(entry.canonical, "addattach" | "detach" | "remattach") {
-                if !attach_point_or_group(option) && !is_uuid(option) {
-                    return Err(CmdRet::FailedOption);
-                }
+                // Point names are checked against the host attachment list.
             } else if matches!(entry.canonical, "addoutfit" | "remoutfit") {
                 if !wearable_layers().contains(&option) {
                     return Err(CmdRet::FailedOption);
@@ -2501,8 +2538,7 @@ fn validate_attach_or_wearable<H: Host>(host: &H, canonical: &str, option: &str)
         let point_ok = host
             .attachment_points()
             .iter()
-            .any(|point| point.eq_ignore_ascii_case(option))
-            || matches!(option, "head" | "torso" | "arms" | "legs" | "hud");
+            .any(|point| point.eq_ignore_ascii_case(option));
         if !point_ok {
             return Err(CmdRet::FailedOption);
         }
@@ -2513,55 +2549,50 @@ fn validate_attach_or_wearable<H: Host>(host: &H, canonical: &str, option: &str)
     Ok(())
 }
 
-fn attach_point_or_group(option: &str) -> bool {
-    matches!(
-        option,
-        "chest"
-            | "skull"
-            | "left hand"
-            | "right hand"
-            | "left foot"
-            | "right foot"
-            | "spine"
-            | "pelvis"
-            | "mouth"
-            | "chin"
-            | "left ear"
-            | "right ear"
-            | "left eyeball"
-            | "right eyeball"
-            | "nose"
-            | "r upper arm"
-            | "r forearm"
-            | "l upper arm"
-            | "l forearm"
-            | "right hip"
-            | "r upper leg"
-            | "r lower leg"
-            | "left hip"
-            | "l upper leg"
-            | "l lower leg"
-            | "stomach"
-            | "left pec"
-            | "right pec"
-            | "neck"
-            | "root"
-            | "head"
-            | "torso"
-            | "arms"
-            | "legs"
-            | "hud"
-    ) || option.contains("hud")
-}
-
 fn collect_invworn_folders<'a>(folder: &'a crate::host::Folder, out: &mut Vec<&'a crate::host::Folder>) {
     for child in &folder.children {
         if child.folded || child.name.starts_with('.') {
-            collect_invworn_folders(child, out);
             continue;
         }
         out.push(child);
-        collect_invworn_folders(child, out);
+    }
+}
+
+fn hidden_shared_folder(name: &str) -> bool {
+    name.starts_with('.') || name.starts_with('~')
+}
+
+fn find_shared_folders<H: Host>(host: &H, criteria: &str) -> Vec<String> {
+    let Some(root) = host.shared_root() else {
+        return Vec::new();
+    };
+    let tokens: Vec<&str> = criteria.split("&&").filter(|token| !token.is_empty()).collect();
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    collect_matching_folders(&root, "", &tokens, &mut out);
+    out
+}
+
+fn collect_matching_folders(
+    folder: &crate::host::Folder,
+    prefix: &str,
+    tokens: &[&str],
+    out: &mut Vec<String>,
+) {
+    for child in &folder.children {
+        let path = if prefix.is_empty() {
+            child.name.clone()
+        } else {
+            format!("{prefix}/{}", child.name)
+        };
+        let name_l = child.name.to_ascii_lowercase();
+        let matchable = !hidden_shared_folder(&child.name) && !child.name.contains('/');
+        if matchable && tokens.iter().all(|token| name_l.contains(token)) {
+            out.push(path.clone());
+        }
+        collect_matching_folders(child, &path, tokens, out);
     }
 }
 
@@ -2661,6 +2692,9 @@ fn wear_code<H: Host>(host: &H, folder: &crate::host::Folder) -> String {
             for child in &folder.children {
                 if child.folded {
                     collect(child, items);
+                    continue;
+                }
+                if child.name.starts_with('.') {
                     continue;
                 }
                 items.extend(child.items.clone());

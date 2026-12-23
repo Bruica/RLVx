@@ -62,6 +62,8 @@ Implement every required `Host` method. Defaults exist for world classification,
 
 `@getpath` and `@getpathnew` take an empty option for the issuing attachment, a wearable layer, an attachment point, or a worn attachment object UUID. `WornItem.object_id` has to match that UUID.
 
+`@detach=n` locks `object_root` of the issuing attachment. Fill `Folder.id` with the inventory UUID so `@getinvworn` can sort child folders the way Firestorm does. `can_add_wearable` defaults to clothing max 5 and body-part max 1.
+
 The engine never sits, wears, or teleports by itself except when a force command asks the host to do it.
 
 ## Queries the viewer must call

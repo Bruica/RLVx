@@ -111,11 +111,35 @@ pub trait Host {
     fn attachment_points(&self) -> Vec<String>;
     fn worn_on_point(&self, point: &str) -> Vec<WornItem>;
     fn worn_layer(&self, layer: &str) -> bool;
+    /// True when another wearable can be added on this layer. Clothing max is 5, body parts 1.
+    fn can_add_wearable(&self, layer: &str) -> bool {
+        let worn = self
+            .worn_items()
+            .iter()
+            .filter(|item| item.layer.as_deref() == Some(layer))
+            .count();
+        let max = if matches!(layer, "shape" | "skin" | "hair" | "eyes") {
+            1
+        } else {
+            5
+        };
+        worn < max
+    }
     fn wear_folder(&mut self, path: &str, replace: bool, subtree: bool) -> bool;
     fn detach_point(&mut self, point: &str) -> bool;
     fn detach_folder(&mut self, path: &str, subtree: bool) -> bool;
     fn detach_object(&mut self, object_id: &str) -> bool;
     fn remove_layer(&mut self, layer: &str) -> bool;
+    /// Remove one worn item. Default falls back to the attachment object or the whole layer.
+    fn remove_worn_item(&mut self, item: &WornItem) -> bool {
+        if let Some(object_id) = &item.object_id {
+            self.detach_object(object_id)
+        } else if let Some(layer) = &item.layer {
+            self.remove_layer(layer)
+        } else {
+            false
+        }
+    }
     fn shared_root(&self) -> Option<Folder>;
     fn find_shared_path(&self, query: &str, all: bool) -> Vec<String>;
     fn path_of_item(&self, item_id: &str, newer: bool) -> Option<String>;
@@ -268,6 +292,33 @@ pub fn wearable_layers() -> [&'static str; 17] {
         "physics",
         "universal",
     ]
+}
+
+/// Firestorm `LLWearableType` order used by `@getoutfitnames` and the add/rem name queries.
+pub fn wearable_enum_order() -> [&'static str; 17] {
+    [
+        "shape",
+        "skin",
+        "hair",
+        "eyes",
+        "shirt",
+        "pants",
+        "shoes",
+        "socks",
+        "jacket",
+        "gloves",
+        "undershirt",
+        "underpants",
+        "skirt",
+        "alpha",
+        "tattoo",
+        "physics",
+        "universal",
+    ]
+}
+
+pub fn is_body_part(layer: &str) -> bool {
+    matches!(layer, "shape" | "skin" | "hair" | "eyes")
 }
 
 pub fn debug_settings() -> HashMap<&'static str, (bool, bool)> {

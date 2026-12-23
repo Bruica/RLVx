@@ -485,6 +485,11 @@ impl Host for FakeHost {
         self.actions.push(format!("remoutfit:{layer}"));
         true
     }
+    fn remove_worn_item(&mut self, item: &WornItem) -> bool {
+        self.worn.retain(|worn| worn.id != item.id);
+        self.actions.push(format!("remitem:{}", item.id));
+        true
+    }
     fn shared_root(&self) -> Option<Folder> {
         if self.has_shared_root {
             Some(self.inventory.clone())
