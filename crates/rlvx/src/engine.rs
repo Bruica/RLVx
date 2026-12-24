@@ -18,8 +18,8 @@ use crate::types::{
     is_uuid, split_im, truncate_reply, version_impl_num, version_num, version_string, BhvrFlags,
     ChatVolume, CmdRet, Command, OptionKind, ParamType, BLOCKED_NAME_TTL_SECS, IM_LIST_DENY,
     IM_LIST_SUFFIX, IM_STOP_ENDSESSION, IM_STOP_NOSESSION, ISSUER_LOOKUP_MISS_LIMIT, MAX_HOVER_Z,
-    MIN_HOVER_Z, NULL_UUID, SETGROUP_THROTTLE_SECS, SIM_ACCESS_ADULT, SIM_ACCESS_MATURE,
-    SIM_ACCESS_PG,
+    DEFAULT_FIELD_OF_VIEW, MIN_HOVER_Z, NULL_UUID, SETGROUP_THROTTLE_SECS, SIM_ACCESS_ADULT,
+    SIM_ACCESS_MATURE, SIM_ACCESS_PG,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -122,8 +122,25 @@ impl Engine {
         }
     }
 
-    pub fn can_detach_object(&self, object_id: &str, point: Option<&str>) -> bool {
-        self.locks.can_detach_object(object_id, point)
+    pub fn can_detach_object<H: Host>(&self, host: &H, object_id: &str, point: Option<&str>) -> bool {
+        if !self.locks.can_detach_object(object_id, point) {
+            return false;
+        }
+        if let Some(item) = host.worn_items().into_iter().find(|item| {
+            item.object_id
+                .as_deref()
+                .map(|id| host.object_root(id) == object_id || id == object_id)
+                .unwrap_or(false)
+        }) {
+            return self.can_unwear_item(
+                &item.folder,
+                item.layer.as_deref(),
+                item.point.as_deref().or(point),
+                item.shared,
+                false,
+            );
+        }
+        true
     }
 
     pub fn clear_issuer(&mut self, object_id: &str) {
@@ -692,6 +709,12 @@ impl Engine {
                 .or_default()
                 .push((object_id.to_string(), value));
         }
+        if let Some((key, value)) = camzoom_fov(entry.canonical, &cmd.option) {
+            self.modifiers
+                .entry(key.to_string())
+                .or_default()
+                .push((object_id.to_string(), value));
+        }
         let looked_up = host.object_exists(object_id);
         let state = self.objects.entry(object_id.to_string()).or_default();
         if looked_up {
@@ -772,12 +795,30 @@ impl Engine {
                 self.notify.retain(|n| !(n.object_id == object_id && n.channel == channel && n.filter == filter));
             }
         }
-        if let Some(values) = self.im_limits.get_mut(entry.canonical) {
-            values.retain(|(id, _, _)| id != object_id);
+        if matches!(entry.canonical, "recvim" | "sendim" | "startim") {
+            if let Some((min, max)) = parse_im_distance(&cmd.option) {
+                if let Some(values) = self.im_limits.get_mut(entry.canonical) {
+                    if let Some(idx) = values.iter().position(|(id, held_min, held_max)| {
+                        id == object_id && *held_min == min && *held_max == max
+                    }) {
+                        values.remove(idx);
+                    }
+                }
+            }
         }
         self.apply_remove_locks(host, object_id, entry.canonical, &cmd.option);
         if self.objects.get(object_id).map(|obj| obj.commands.is_empty()).unwrap_or(true) {
             self.locks.clear_issuer(object_id);
+        }
+        if let Some((key, value)) = camzoom_fov(entry.canonical, &cmd.option) {
+            if let Some(values) = self.modifiers.get_mut(key) {
+                if let Some(idx) = values
+                    .iter()
+                    .position(|(id, held)| id == object_id && *held == value)
+                {
+                    values.remove(idx);
+                }
+            }
         }
         if let Some(values) = self.modifiers.get_mut(entry.canonical) {
             if let Some(idx) = values.iter().position(|(id, _)| id == object_id) {
@@ -1001,13 +1042,9 @@ impl Engine {
             Ok(paths) => paths,
             Err(ret) => return ret,
         };
-        if self.has("sharedwear") && self.settings.enable_shared_wear {
-            return CmdRet::FailedLock;
-        }
         if !self.settings.enable_shared_wear && canonical.contains("this") {
             return CmdRet::FailedDisabled;
         }
-        let mut wore = false;
         for path in paths {
             let mut folder_replace = replace;
             if let Some(folder) = host.shared_root().and_then(|root| find_folder_clone(&root, &path)) {
@@ -1015,21 +1052,9 @@ impl Engine {
                     folder_replace = prefixed;
                 }
             }
-            if !self.locks.folder_allows(&path, true, true) && !self.locks.folder_allows(&cmd.option, true, true) {
-                return CmdRet::FailedLock;
-            }
-            if !self.force_wear_allowed(host, &path, subtree, folder_replace) {
-                return CmdRet::FailedLock;
-            }
-            if self.wear_folder_with_prefixes(host, &path, folder_replace, subtree) {
-                wore = true;
-            }
+            self.wear_allowed_items(host, &path, folder_replace, subtree);
         }
-        if wore {
-            CmdRet::Success
-        } else {
-            CmdRet::FailedOption
-        }
+        CmdRet::Success
     }
 
     fn resolve_force_folders<H: Host>(
@@ -1058,61 +1083,26 @@ impl Engine {
         Ok(vec![self.resolve_force_folder(host, object_id, cmd, canonical)?])
     }
 
-    fn wear_folder_with_prefixes<H: Host>(
-        &self,
-        host: &mut H,
-        path: &str,
-        replace: bool,
-        subtree: bool,
-    ) -> bool {
+    fn wear_allowed_items<H: Host>(&self, host: &mut H, path: &str, replace: bool, subtree: bool) {
         let Some(root) = host.shared_root() else {
-            return false;
+            return;
         };
         let Some(folder) = find_folder_clone(&root, path) else {
-            return false;
+            return;
         };
-        let replace = self.folder_wear_replace(&folder.name).unwrap_or(replace);
-        if !host.wear_folder(path, replace, false) {
-            return false;
-        }
-        if subtree {
-            for child in &folder.children {
-                if child.name.starts_with('.') && !child.folded {
-                    continue;
-                }
-                let child_path = if path.is_empty() {
-                    child.name.clone()
-                } else {
-                    format!("{path}/{}", child.name)
-                };
-                let child_replace = self.folder_wear_replace(&child.name).unwrap_or(replace);
-                let _ = self.wear_folder_with_prefixes(host, &child_path, child_replace, true);
-            }
-        }
-        true
-    }
-
-    fn force_wear_allowed<H: Host>(&self, host: &H, path: &str, subtree: bool, replace: bool) -> bool {
-        let Some(root) = host.shared_root() else {
-            return false;
-        };
-        let Some(folder) = find_folder_clone(&root, path) else {
-            return false;
-        };
-        let mut items = folder.items.clone();
-        if subtree {
-            fn collect(folder: &crate::host::Folder, items: &mut Vec<crate::host::WornItem>) {
-                items.extend(folder.items.clone());
-                for child in &folder.children {
-                    collect(child, items);
+        let mut items = Vec::new();
+        collect_force_wear_items(&folder, replace, subtree, &mut items);
+        let mut seen_layers = HashSet::new();
+        for (item, folder_replace) in items {
+            let mut item_replace = self
+                .folder_wear_replace(&item.folder)
+                .unwrap_or(folder_replace);
+            if let Some(layer) = &item.layer {
+                if !seen_layers.insert(layer.clone()) {
+                    item_replace = false;
                 }
             }
-            for child in &folder.children {
-                collect(child, &mut items);
-            }
-        }
-        items.iter().all(|item| {
-            if replace {
+            let allowed = if item_replace {
                 self.can_replace_item(
                     host,
                     &item.folder,
@@ -1127,8 +1117,11 @@ impl Engine {
                     item.point.as_deref(),
                     item.shared,
                 )
+            };
+            if allowed {
+                host.wear_item(&item, item_replace);
             }
-        })
+        }
     }
 
     fn force_detach<H: Host>(&mut self, host: &mut H, object_id: &str, cmd: &Command, canonical: &str) -> CmdRet {
@@ -2107,7 +2100,19 @@ impl Engine {
         if values.is_empty() {
             return None;
         }
-        let nums: Vec<f32> = values.iter().map(|(_, v)| *v).collect();
+        let holder = if key.starts_with("setcam_") {
+            self.exclusive.get("setcam")
+        } else {
+            None
+        };
+        let nums: Vec<f32> = values
+            .iter()
+            .filter(|(id, _)| holder.map(|owner| owner == id).unwrap_or(true))
+            .map(|(_, v)| *v)
+            .collect();
+        if nums.is_empty() {
+            return None;
+        }
         Some(match key {
             "setcam_avdist" | "setcam_avdistmin" | "setcam_origindistmin" | "setcam_fovmin" => {
                 nums.into_iter().fold(f32::NEG_INFINITY, f32::max)
@@ -2120,7 +2125,11 @@ impl Engine {
     }
 
     fn texture_modifier(&self) -> Option<String> {
-        self.objects.values().find_map(|obj| {
+        let holder = self.exclusive.get("setcam");
+        self.objects.iter().find_map(|(id, obj)| {
+            if holder.map(|owner| owner != id).unwrap_or(false) {
+                return None;
+            }
             obj.commands.iter().find_map(|cmd| {
                 if cmd.canonical == "setcam_textures" && !cmd.option.is_empty() {
                     Some(cmd.option.clone())
@@ -2360,6 +2369,45 @@ fn status_token(cmd: &Command) -> String {
         cmd.behaviour.clone()
     } else {
         format!("{}:{}", cmd.behaviour, cmd.option)
+    }
+}
+
+fn camzoom_fov(canonical: &str, option: &str) -> Option<(&'static str, f32)> {
+    let mult = if option.is_empty() {
+        1.0
+    } else {
+        option.parse().ok()?
+    };
+    if mult == 0.0 {
+        return None;
+    }
+    match canonical {
+        "camzoommin" => Some(("setcam_fovmin", DEFAULT_FIELD_OF_VIEW / mult)),
+        "camzoommax" => Some(("setcam_fovmax", DEFAULT_FIELD_OF_VIEW / mult)),
+        _ => None,
+    }
+}
+
+fn collect_force_wear_items(
+    folder: &crate::host::Folder,
+    replace: bool,
+    subtree: bool,
+    out: &mut Vec<(crate::host::WornItem, bool)>,
+) {
+    for item in &folder.items {
+        out.push((item.clone(), replace));
+    }
+    for child in &folder.children {
+        if child.folded {
+            collect_force_wear_items(child, replace, false, out);
+            continue;
+        }
+        if child.name.starts_with('.') {
+            continue;
+        }
+        if subtree {
+            collect_force_wear_items(child, replace, true, out);
+        }
     }
 }
 
@@ -2714,15 +2762,11 @@ fn folder_wear_digit<H: Host>(host: &H, items: &[crate::host::WornItem]) -> char
     let worn = items
         .iter()
         .filter(|item| {
-            item.layer
-                .as_ref()
-                .map(|layer| host.worn_layer(layer))
-                .unwrap_or_else(|| {
-                    item.point
-                        .as_ref()
-                        .map(|point| host.worn_on_point(point).iter().any(|w| w.id == item.id))
-                        .unwrap_or(false)
-                })
+            if item.gesture {
+                host.gesture_active(&item.id)
+            } else {
+                host.worn_items().iter().any(|worn| worn.id == item.id)
+            }
         })
         .count();
     if worn == 0 {
@@ -3122,6 +3166,10 @@ impl Engine {
         self.has("accepttp") || self.is_exception("accepttp", sender)
     }
 
+    pub fn auto_accept_tp_request(&self, sender: &str) -> bool {
+        self.has("accepttprequest") || self.is_exception("accepttprequest", sender)
+    }
+
     pub fn can_show_location(&self) -> bool {
         !self.has("showloc")
     }
@@ -3263,8 +3311,23 @@ impl Engine {
         ))
     }
 
+    pub fn camera_origin_distance_limits(&self) -> Option<(f32, f32)> {
+        if !self.has("setcam_origindistmin") && !self.has("setcam_origindistmax") {
+            return None;
+        }
+        Some((
+            self.combined_modifier("setcam_origindistmin").unwrap_or(0.0),
+            self.combined_modifier("setcam_origindistmax")
+                .unwrap_or(f32::MAX),
+        ))
+    }
+
     pub fn camera_fov_limits(&self) -> Option<(f32, f32)> {
-        if !self.has("setcam_fovmin") && !self.has("setcam_fovmax") {
+        if !self.has("setcam_fovmin")
+            && !self.has("setcam_fovmax")
+            && !self.has("camzoommin")
+            && !self.has("camzoommax")
+        {
             return None;
         }
         Some((
@@ -3315,7 +3378,7 @@ impl Engine {
                 && host.worn_on_point(&point).iter().any(|item| {
                     item.object_id
                         .as_deref()
-                        .map(|id| !self.locks.can_detach_object(id, Some(&point)))
+                        .map(|id| !self.can_detach_object(host, id, Some(&point)))
                         .unwrap_or_else(|| !self.locks.can_detach_point(&point))
                 })
         })
@@ -3364,6 +3427,16 @@ impl Engine {
         if !self.can_wear_item(folder, layer, point, shared) {
             return false;
         }
+        if let Some(layer) = layer {
+            let locked_worn = host.worn_items().iter().any(|item| {
+                item.layer.as_deref() == Some(layer)
+                    && (!self.locks.can_remove_layer(layer)
+                        || !self.locks.folder_allows(&item.folder, false, item.shared))
+            });
+            if locked_worn {
+                return false;
+            }
+        }
         if self.settings.wear_replace_unlocked {
             return true;
         }
@@ -3380,18 +3453,10 @@ impl Engine {
                 }
             }
         }
-        if let Some(layer) = layer {
-            if host.worn_layer(layer) && !self.locks.can_remove_layer(layer) {
-                return false;
-            }
-        }
         true
     }
 
-    pub fn can_unwear_item(&self, folder: &str, layer: Option<&str>, point: Option<&str>, shared: bool, nostrip: bool) -> bool {
-        if nostrip {
-            return false;
-        }
+    pub fn can_unwear_item(&self, folder: &str, layer: Option<&str>, point: Option<&str>, shared: bool, _nostrip: bool) -> bool {
         if let Some(layer) = layer {
             if !self.locks.can_remove_layer(layer) {
                 return false;

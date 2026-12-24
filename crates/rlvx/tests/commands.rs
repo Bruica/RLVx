@@ -519,7 +519,7 @@ fn viewer_query_and_lock_surface() {
     assert!(engine.can_wear_item("Cuffs", None, Some("chest"), true));
     engine.process_owner_say(&mut host, "object-a", "@detach=n");
     engine.on_attach(&mut host, "object-a");
-    assert!(!engine.can_detach_object("object-a", Some("chest")));
+    assert!(!engine.can_detach_object(&host, "object-a", Some("chest")));
 
     let mut settings = engine.settings().clone();
     settings.enabled = false;
@@ -572,15 +572,13 @@ fn unused_settings_change_query_results() {
     assert!(engine.hide_locked_inventory());
 
     assert!(engine.can_replace_item(&host, "Outfit", Some("shirt"), None, true));
-    let mut settings = engine.settings().clone();
-    settings.wear_replace_unlocked = false;
-    engine.set_settings(settings);
     engine.process_owner_say(&mut host, "object-a", "@remoutfit:shirt=n");
     assert!(!engine.can_replace_item(&host, "Outfit", Some("shirt"), None, true));
     assert_eq!(
         engine.process_one(&mut host, "object-a", "attach:Outfit=force", true),
-        CmdRet::FailedLock
+        CmdRet::Success
     );
+    assert!(host.worn_layer("shirt"));
 
     engine.process_owner_say(
         &mut host,
@@ -639,7 +637,11 @@ fn force_wear_flushes_before_lock_and_can_delay() {
     assert!(!host.pending_wear.is_empty());
     engine.process_owner_say(&mut host, "object-a", "@addattach:chest=n");
     assert!(host.pending_wear.is_empty());
-    assert!(host.actions.iter().any(|action| action.starts_with("wear:cuffs")));
+    assert!(host
+        .actions
+        .iter()
+        .any(|action| action.to_ascii_lowercase().starts_with("wear:cuffs")
+            || action.starts_with("wear-item:")));
 
     let (mut engine, mut host) = setup();
     host.inventory_ready = false;
@@ -652,7 +654,10 @@ fn force_wear_flushes_before_lock_and_can_delay() {
     host.object_folders
         .insert("object-a".into(), "Cuffs".into());
     engine.process_retained(&mut host);
-    assert!(host.actions.iter().any(|action| action.starts_with("wear:")));
+    assert!(host
+        .actions
+        .iter()
+        .any(|action| action.starts_with("wear:") || action.starts_with("wear-item:")));
 }
 
 #[test]
@@ -903,6 +908,7 @@ fn pending_ground_sit_nostrip_detach_and_getsitid_root() {
         nostrip: false,
         shared: true,
         object_id: None,
+        gesture: false,
     });
     host.worn.push(rlvx::WornItem {
         id: "44444444-4444-4444-4444-444444444444".into(),
@@ -913,6 +919,7 @@ fn pending_ground_sit_nostrip_detach_and_getsitid_root() {
         nostrip: false,
         shared: true,
         object_id: Some("object-c".into()),
+        gesture: false,
     });
     engine.process_owner_say(&mut host, "object-a", "@detach:chest=force");
     assert!(host.worn.iter().any(|item| item.name == "Cuff"));
@@ -1055,9 +1062,9 @@ fn firestorm_lock_force_and_inventory_name_rules() {
     );
 
     engine.process_owner_say(&mut host, "object-a", "@detach=n");
-    assert!(!engine.can_detach_object("object-a", Some("chest")));
+    assert!(!engine.can_detach_object(&host, "object-a", Some("chest")));
     engine.process_owner_say(&mut host, "object-a", "@detach=y");
-    assert!(engine.can_detach_object("object-a", Some("chest")));
+    assert!(engine.can_detach_object(&host, "object-a", Some("chest")));
 
     engine.process_owner_say(&mut host, "object-b", "@remoutfit:shirt=n");
     assert_eq!(
@@ -1086,4 +1093,15 @@ fn firestorm_lock_force_and_inventory_name_rules() {
     assert_eq!(host.last_reply().unwrap(), "Cuffs");
     engine.process_owner_say(&mut host, "object-a", "@findfolder:inbox=1234");
     assert_eq!(host.last_reply().unwrap(), "");
+
+    engine.process_owner_say(&mut host, "object-a", "@accepttprequest=n");
+    assert!(engine.auto_accept_tp_request("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"));
+    engine.process_owner_say(&mut host, "object-a", "@camzoommin:2=n");
+    let (fov_min, _) = engine.camera_fov_limits().unwrap();
+    assert!((fov_min - 0.5235).abs() < 0.001);
+    engine.process_owner_say(&mut host, "object-a", "@recvim:10;20=n,@recvim:5;8=n");
+    engine.process_owner_say(&mut host, "object-a", "@recvim:10;20=y");
+    host.nearby = vec![("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb".into(), 6.0)];
+    assert!(engine.can_recv_im(&host, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"));
+    assert!(engine.can_unwear_item("Cuffs", None, Some("chest"), true, true));
 }

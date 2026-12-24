@@ -62,7 +62,7 @@ Implement every required `Host` method. Defaults exist for world classification,
 
 `@getpath` and `@getpathnew` take an empty option for the issuing attachment, a wearable layer, an attachment point, or a worn attachment object UUID. `WornItem.object_id` has to match that UUID.
 
-`@detach=n` locks `object_root` of the issuing attachment. Fill `Folder.id` with the inventory UUID so `@getinvworn` can sort child folders the way Firestorm does. `can_add_wearable` defaults to clothing max 5 and body-part max 1.
+`@detach=n` locks `object_root` of the issuing attachment. Fill `Folder.id` with the inventory UUID so `@getinvworn` can sort child folders the way Firestorm does. `can_add_wearable` defaults to clothing max 5 and body-part max 1. Force wear calls `wear_item` for each allowed item. Set `WornItem.gesture` and `gesture_active` so `@getinvworn` can count gestures. `can_detach_object` needs the host so folder locks can be checked.
 
 The engine never sits, wears, or teleports by itself except when a force command asks the host to do it.
 
@@ -76,9 +76,9 @@ Before the matching viewer action, ask the engine:
 | Chat and IM | `can_send_chat`, `filter_chat`, `should_redir_chat`, `can_send_channel`, `can_recv_chat`, `can_recv_emote`, `can_send_im`, `can_send_im_now`, `can_recv_im`, `can_start_im` |
 | Names and UI | `can_show_name`, `can_show_name_in`, `can_show_name_tag`, `can_show_self`, `can_show_self_head`, `can_show_location`, `can_show_inventory`, `can_show_minimap`, `can_show_world_map`, `can_show_nearby`, `can_show_hover_text`, `can_highlight_transparent`, `can_view_transparent`, `can_view_wireframe`, `hide_locked_inventory` |
 | Touch, edit, interact | `can_touch`, `can_touch_at`, `touch_this_ignores_click`, `can_edit`, `can_interact`, `can_interact_at` |
-| Teleport | `can_teleport_location`, `can_teleport_landmark`, `can_teleport_local`, `can_accept_tp_offer`, `can_accept_tp_request`, `auto_accept_tp`, `can_login_last_location` |
+| Teleport | `can_teleport_location`, `can_teleport_landmark`, `can_teleport_local`, `can_accept_tp_offer`, `can_accept_tp_request`, `auto_accept_tp`, `auto_accept_tp_request`, `can_login_last_location` |
 | Inventory | `can_wear_item`, `can_replace_item`, `can_unwear_item`, `can_detach_object`, `can_give_inventory`, `can_give_inventory_any`, `can_accept_shared_offer`, `can_move_folder`, `can_paste_inventory` |
-| Camera, group, env, debug | `can_change_camera_fov`, `can_change_to_mouselook`, `camera_distance_limits`, `camera_fov_limits`, `can_change_group`, `can_change_environment`, `can_change_debug` |
+| Camera, group, env, debug | `can_change_camera_fov`, `can_change_to_mouselook`, `camera_distance_limits`, `camera_origin_distance_limits`, `camera_fov_limits`, `can_change_group`, `can_change_environment`, `can_change_debug` |
 | Other | `can_buy`, `can_pay_avatar`, `can_pay_object`, `can_rez`, `can_build`, `can_play_gestures`, `can_view_note`, `can_view_script`, `can_view_texture`, `redir_chat_channels`, `redir_emote_channels`, `chat_volume` |
 
 `@shownametags=n` still shows the wearer's own nametag.

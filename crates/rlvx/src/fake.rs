@@ -65,6 +65,7 @@ impl FakeHost {
             nostrip: false,
             shared: true,
             object_id: None,
+            gesture: false,
         };
         let cuff = WornItem {
             id: "22222222-2222-2222-2222-222222222222".into(),
@@ -75,6 +76,7 @@ impl FakeHost {
             nostrip: true,
             shared: true,
             object_id: Some("object-a".into()),
+            gesture: false,
         };
         let inventory = Folder {
             id: "folder-rlv".into(),
@@ -462,6 +464,29 @@ impl Host for FakeHost {
             }
         }
         self.actions.push(format!("wear:{path}:{replace}:{subtree}"));
+        true
+    }
+    fn wear_item(&mut self, item: &WornItem, replace: bool) -> bool {
+        if self.queue_wear {
+            self.pending_wear
+                .push((item.folder.clone(), replace, false));
+            self.actions
+                .push(format!("wear-item-queued:{}:{replace}", item.id));
+            return true;
+        }
+        if replace {
+            if let Some(layer) = &item.layer {
+                self.worn.retain(|worn| worn.layer.as_ref() != Some(layer));
+            }
+            if let Some(point) = &item.point {
+                self.worn
+                    .retain(|worn| worn.point.as_ref() != Some(point) || worn.nostrip);
+            }
+        }
+        if !self.worn.iter().any(|worn| worn.id == item.id) {
+            self.worn.push(item.clone());
+        }
+        self.actions.push(format!("wear-item:{}:{replace}", item.id));
         true
     }
     fn detach_point(&mut self, point: &str) -> bool {

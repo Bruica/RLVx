@@ -38,6 +38,8 @@ pub struct WornItem {
     pub nostrip: bool,
     pub shared: bool,
     pub object_id: Option<String>,
+    /// True when this inventory item is a gesture. `@getinvworn` counts it worn only if `gesture_active`.
+    pub gesture: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -126,6 +128,13 @@ pub trait Host {
         worn < max
     }
     fn wear_folder(&mut self, path: &str, replace: bool, subtree: bool) -> bool;
+    /// Wear one inventory item. Force wear uses this so locked items can be skipped.
+    fn wear_item(&mut self, item: &WornItem, replace: bool) -> bool {
+        self.wear_folder(&item.folder, replace, false)
+    }
+    fn gesture_active(&self, _item_id: &str) -> bool {
+        false
+    }
     fn detach_point(&mut self, point: &str) -> bool;
     fn detach_folder(&mut self, path: &str, subtree: bool) -> bool;
     fn detach_object(&mut self, object_id: &str) -> bool;
